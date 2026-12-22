@@ -14,8 +14,7 @@ function dateLabel(d: string) {
 
 interface Props {
   memos: Memo[]
-  year: number
-  month: number
+  periodMemos: Memo[]
   onSelect: (memo: Memo) => void
 }
 
@@ -62,9 +61,8 @@ const EmptyState = ({ text }: { text: string }) => (
   </div>
 )
 
-export default function MemoTab({ memos, year, month, onSelect }: Props) {
+export default function MemoTab({ memos, periodMemos, onSelect }: Props) {
   const [sub, setSub] = useState<'dated' | 'undated'>('dated')
-  const prefix = `${year}-${String(month).padStart(2, '0')}`
 
   const SubTabs = () => (
     <div className="flex bg-[var(--color-surface)] border-b border-[var(--color-border)]">
@@ -83,8 +81,8 @@ export default function MemoTab({ memos, year, month, onSelect }: Props) {
 
   if (sub === 'dated') {
     const pinnedDated = memos.filter(m => m.pinned && m.date)
-    const regular = memos
-      .filter(m => !m.pinned && m.date && m.date.startsWith(prefix))
+    const regular = periodMemos
+      .filter(m => !m.pinned)
       .sort((a, b) => b.date.localeCompare(a.date) || b.created_at.localeCompare(a.created_at))
     const grouped = regular.reduce<Record<string, Memo[]>>((acc, m) => {
       ;(acc[m.date] ??= []).push(m)

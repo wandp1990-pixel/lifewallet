@@ -163,7 +163,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     updateWishlistItem: (w) => setState(s => ({ ...s, wishlist: s.wishlist.map(x => x.id === w.id ? w : x) })),
     deleteWishlistItem: (id) => setState(s => ({ ...s, wishlist: s.wishlist.filter(x => x.id !== id) })),
 
-    addMemo: (m) => setState(s => ({ ...s, memos: [m, ...s.memos] })),
+    addMemo: (m) => setState(s => ({ ...s, memos: [m, ...s.memos.filter(x => x.id !== m.id)] })),
     updateMemo: (m) => setState(s => ({ ...s, memos: s.memos.map(x => x.id === m.id ? m : x) })),
     deleteMemo: (id) => setState(s => ({ ...s, memos: s.memos.filter(x => x.id !== id) })),
 

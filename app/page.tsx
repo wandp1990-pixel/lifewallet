@@ -59,7 +59,8 @@ export default function LedgerPage() {
   const [applyingId, setApplyingId] = useState<string | null>(null)
   const [memoFormOpen, setMemoFormOpen] = useState(false)
   const [editingMemo, setEditingMemo] = useState<Memo | null>(null)
-  const [detailMemo, setDetailMemo] = useState<Memo | null>(null)
+  const [detailMemoId, setDetailMemoId] = useState<string | null>(null)
+  const detailMemo = memos.find(memo => memo.id === detailMemoId) ?? null
 
   // 월별 탭 전용: 연도 단위 탐색 + 연간 거래 데이터
   const [yearlyYear, setYearlyYear] = useState(now.getFullYear())
@@ -86,7 +87,7 @@ export default function LedgerPage() {
     return `/api/transactions?from=${from}&to=${to}`
   }, [view, yearlyYear, monthStartDay])
 
-  // 일일 뷰: 현재 월(월 시작일 기준 범위)의 날짜 있는 메모
+  // 일일 뷰와 메모 탭은 동일한 가계부 기간을 사용한다.
   const listMemos = useMemo(() => {
     if (monthStartDay === null) return []
     const { from, to } = getMonthRange(year, month, monthStartDay)
@@ -440,7 +441,7 @@ export default function LedgerPage() {
           <SkeletonCard rows={3} />
         </div>
       ) : view === 'list' ? (
-        <ListTab sort={sort} isFiltering={isFiltering} transactions={filtered} categories={categories} assets={assets} memos={isFiltering ? [] : listMemos} onDelete={handleDelete} onEdit={tx => setEditSheetTx(tx)} onSelectMemo={memo => setDetailMemo(memo)} />
+        <ListTab sort={sort} isFiltering={isFiltering} transactions={filtered} categories={categories} assets={assets} memos={isFiltering ? [] : listMemos} onDelete={handleDelete} onEdit={tx => setEditSheetTx(tx)} onSelectMemo={memo => setDetailMemoId(memo.id)} />
       ) : view === 'calendar' ? (
         <CalendarTab year={year} month={month} monthStartDay={monthStartDay ?? 1} transactions={transactions} selectedDate={selectedDate} onSelectDate={ds => setSelectedDate(ds)} />
       ) : view === 'monthly' ? (
@@ -492,9 +493,8 @@ export default function LedgerPage() {
       ) : (
         <MemoTab
           memos={memos}
-          year={year}
-          month={month}
-          onSelect={memo => setDetailMemo(memo)}
+          periodMemos={listMemos}
+          onSelect={memo => setDetailMemoId(memo.id)}
         />
       )}
       </div>
@@ -546,8 +546,8 @@ export default function LedgerPage() {
       <MemoDetail
         open={!!detailMemo}
         memo={detailMemo}
-        onClose={() => setDetailMemo(null)}
-        onEdit={() => { setEditingMemo(detailMemo); setDetailMemo(null); setMemoFormOpen(true) }}
+        onClose={() => setDetailMemoId(null)}
+        onEdit={() => { setEditingMemo(detailMemo); setDetailMemoId(null); setMemoFormOpen(true) }}
       />
     </div>
   )
