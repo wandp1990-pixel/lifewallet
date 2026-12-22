@@ -59,7 +59,7 @@ interface FormState {
   to_asset_id: string
   content: string
   note: string
-  day_of_month: number
+  day_of_month: number | ''
 }
 
 const defaultForm = (): FormState => ({
@@ -83,6 +83,7 @@ export default function RecurringPage() {
   const [editing, setEditing] = useState<RecurringTransaction | null>(null)
   const [form, setForm] = useState<FormState>(defaultForm())
   const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState('')
   const [menuOpen, setMenuOpen] = useState<string | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<RecurringTransaction | null>(null)
 
@@ -96,6 +97,7 @@ export default function RecurringPage() {
   function openAdd() {
     setEditing(null)
     setForm(defaultForm())
+    setSaveError('')
     setSheetOpen(true)
   }
 
@@ -114,6 +116,7 @@ export default function RecurringPage() {
       day_of_month: r.day_of_month,
     })
     setMenuOpen(null)
+    setSaveError('')
     setSheetOpen(true)
   }
 
@@ -140,33 +143,25 @@ export default function RecurringPage() {
   async function handleSave() {
     const amount = parseAmount(form.amountStr)
     const fee = parseAmount(form.feeStr)
-    if (amount <= 0) return
-    if (!form.content.trim()) return
+    if (!isValid || saving) return
 
     setSaving(true)
+    setSaveError('')
     try {
-      if (editing) {
-        const res = await fetch(`/api/recurring/${editing.id}`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ...form, amount, fee }),
-        })
-        if (res.ok) {
-          const updated: RecurringTransaction = await res.json()
-          setList(prev => prev.map(x => x.id === updated.id ? updated : x))
-        }
-      } else {
-        const res = await fetch('/api/recurring', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ...form, amount, fee }),
-        })
-        if (res.ok) {
-          const created: RecurringTransaction = await res.json()
-          setList(prev => [...prev, created])
-        }
+      const res = await fetch(editing ? `/api/recurring/${editing.id}` : '/api/recurring', {
+        method: editing ? 'PATCH' : 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...form, amount, fee }),
+      })
+      const result = await res.json()
+      if (!res.ok) {
+        setSaveError(result.error || '반복 거래를 저장하지 못했습니다.')
+        return
       }
+      setList(prev => editing ? prev.map(x => x.id === result.id ? result : x) : [...prev, result])
       setSheetOpen(false)
+    } catch {
+      setSaveError('저장 결과를 확인하지 못했습니다. 다시 저장하기 전에 목록을 새로고침해 주세요.')
     } finally {
       setSaving(false)
     }
@@ -196,7 +191,8 @@ export default function RecurringPage() {
     to_asset_id: needsFromTo ? form.to_asset_id : '',
     fee: form.type === 'loan_repayment' ? parseAmount(form.feeStr) : 0,
   }, assets, categories, needsAsset ? [form.category_id] : [])
-  const isValid = form.content.trim() !== '' && validationError === null
+  const validDay = form.day_of_month !== '' && form.day_of_month >= 1 && form.day_of_month <= 31
+  const isValid = validDay && form.content.trim() !== '' && validationError === null
 
   return (
     <>
@@ -313,10 +309,11 @@ export default function RecurringPage() {
                 type="text"
                 inputMode="numeric"
                 pattern="[0-9]*"
+                maxLength={2}
                 value={form.day_of_month}
                 onChange={e => {
-                  const day = Number(e.target.value.replace(/\D/g, ''))
-                  setForm(f => ({ ...f, day_of_month: Math.min(31, Math.max(1, day || 1)) }))
+                  const digits = e.target.value.replace(/\D/g, '')
+                  setForm(f => ({ ...f, day_of_month: digits ? Number(digits) : '' }))
                 }}
                 className="flex-1 min-w-0 border-0 bg-transparent outline-none text-right !text-[16px] py-[13px] placeholder:text-[var(--color-text-placeholder)]"
               />
@@ -421,6 +418,8 @@ export default function RecurringPage() {
             />
           </div>
 
+          {!validDay && <p className="text-sm text-[var(--color-expense)]">적용일을 1일부터 31일 사이로 입력해 주세요.</p>}
+          {saveError && <p role="alert" className="text-sm text-[var(--color-expense)]">{saveError}</p>}
           <button
             onClick={handleSave}
             disabled={saving || !isValid}

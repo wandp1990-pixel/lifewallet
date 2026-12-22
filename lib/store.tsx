@@ -45,6 +45,7 @@ interface StoreActions {
   updateMemo: (m: Memo) => void
   deleteMemo: (id: string) => void
 
+  refreshAssets: () => void
   refresh: () => Promise<void>
 }
 
@@ -172,6 +173,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     updateMemo: (m) => setState(s => ({ ...s, memos: s.memos.map(x => x.id === m.id ? m : x) })),
     deleteMemo: (id) => setState(s => ({ ...s, memos: s.memos.filter(x => x.id !== id) })),
 
+    refreshAssets,
     refresh,
   }
 

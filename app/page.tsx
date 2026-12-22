@@ -39,7 +39,7 @@ const TABS: { id: ViewType; label: string }[] = [
 ]
 
 export default function LedgerPage() {
-  const { categories, assets, memos } = useStore()
+  const { categories, assets, memos, refreshAssets } = useStore()
 
   const now = new Date()
   const [year, setYear] = useState(now.getFullYear())
@@ -57,6 +57,7 @@ export default function LedgerPage() {
   // 달력 탭: 선택한 날짜 상세 시트. addDate는 그 날짜로 거래 추가 시 프리셋.
   const [selectedDate, setSelectedDate] = useState<string | null>(null)
   const [addDate, setAddDate] = useState<string | undefined>(undefined)
+  const [applyError, setApplyError] = useState('')
   const [applyingId, setApplyingId] = useState<string | null>(null)
   const [memoFormOpen, setMemoFormOpen] = useState(false)
   const [editingMemo, setEditingMemo] = useState<Memo | null>(null)
@@ -110,6 +111,8 @@ export default function LedgerPage() {
   })
 
   async function applyRecurring(r: RecurringTransaction) {
+    if (applyingId) return
+    setApplyError('')
     setApplyingId(r.id)
     try {
       const res = await fetch(`/api/recurring/${r.id}/apply`, {
@@ -117,14 +120,16 @@ export default function LedgerPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ month: currentMonthKey, month_start_day: monthStartDay ?? 1 }),
       })
-      if (res.ok) {
-        const { transaction } = await res.json()
-        mutateTx((data) => [transaction, ...(data ?? [])], { revalidate: false })
-        mutateRecurring(
-          (data) => data?.map(x => x.id === r.id ? { ...x, last_applied_month: currentMonthKey } : x),
-          { revalidate: false }
-        )
+      const result = await res.json()
+      if (!res.ok) {
+        setApplyError(result.error || '반복 거래를 적용하지 못했습니다.')
+        return
       }
+      refreshAssets()
+      // Re-read after a retry or month navigation instead of prepending a stale transaction.
+      await Promise.all([mutateTx(), mutateRecurring()])
+    } catch {
+      setApplyError('적용 결과를 확인하지 못했습니다. 목록을 새로고침해주세요.')
     } finally {
       setApplyingId(null)
     }
@@ -424,6 +429,7 @@ export default function LedgerPage() {
             <Repeat size={14} className="text-[var(--color-primary)]" />
             <p className="text-[13px] font-semibold text-[var(--color-primary)]">오늘까지 미적용 반복 거래 {pendingRecurring.length}건</p>
           </div>
+          {applyError && <p role="alert" className="text-sm text-[var(--color-expense)]">{applyError}</p>}
           {pendingRecurring.map(r => (
             <div key={r.id} className="flex items-center justify-between bg-[var(--color-surface)] rounded-xl px-3 py-2">
               <div>
@@ -434,7 +440,7 @@ export default function LedgerPage() {
               </div>
               <button
                 onClick={() => applyRecurring(r)}
-                disabled={applyingId === r.id}
+                disabled={applyingId !== null}
                 className="px-3 py-1.5 rounded-lg bg-[var(--color-primary)] text-white text-[12px] font-semibold disabled:opacity-50"
               >
                 {applyingId === r.id ? '적용 중…' : '적용'}

@@ -1,8 +1,10 @@
-import { ownerApi } from '@/lib/ledger-api'
+import { ownerApi, requestKey } from '@/lib/ledger-api'
 import { NextRequest, NextResponse } from 'next/server'
 import db from '@/lib/db'
 import { ledgerWrite, saveTransaction, withBalanceEffects } from '@/lib/ledger-service'
-import { requestKey } from '@/lib/ledger-api'
+import { fail } from '@/lib/ledger-errors'
+import { getDisplayMonth } from '@/lib/monthStart'
+import { requireMonthStartDay } from '../recurring/validation'
 
 export const dynamic = 'force-dynamic'
 
@@ -40,7 +42,23 @@ async function handleGET(req: NextRequest) {
 async function handlePOST(req: NextRequest) {
   const body = await req.json()
   const requestKeyValue = requestKey(req)
-  const result = await ledgerWrite('app.create_transaction', requestKeyValue, body, tx => saveTransaction(tx, requestKeyValue, body))
+  const result = await ledgerWrite('app.create_transaction', requestKeyValue, body, async tx => {
+    if (body.recurring_id === undefined) return saveTransaction(tx, requestKeyValue, body)
+
+    // A template can be edited before saving. Mark the month of the actual entry atomically.
+    const { recurring_id, month_start_day, ...fields } = body
+    requireMonthStartDay(month_start_day)
+    if (typeof recurring_id !== 'string' || !recurring_id) fail('INVALID_TARGET', '반복 거래를 선택해주세요.')
+    const saved = await saveTransaction(tx, requestKeyValue, fields)
+    const { year, month } = getDisplayMonth(new Date(`${saved.transaction.date}T00:00:00`), month_start_day)
+    const monthKey = `${year}-${String(month).padStart(2, '0')}`
+    const updated = await tx.execute({
+      sql: 'UPDATE recurring_transactions SET last_applied_month=? WHERE id=? AND enabled=1',
+      args: [monthKey, recurring_id],
+    })
+    if (!updated.rowsAffected) fail('INVALID_TARGET', '사용할 수 없는 반복 거래입니다. 목록을 새로고침해주세요.')
+    return saved
+  })
   return NextResponse.json(result.transaction, { status: 201 })
 }
 

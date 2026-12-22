@@ -8,7 +8,7 @@ import { Repeat, ChevronDown, ChevronRight } from 'lucide-react'
 import { isDebtAssetType, validateTransactionInput } from '@/lib/finance'
 import { useStore } from '@/lib/store'
 import { formatAmount, todayStr } from '@/lib/utils'
-import { getDisplayMonth, getMonthStartDay } from '@/lib/monthStart'
+import { getMonthStartDay } from '@/lib/monthStart'
 import { groupAssets } from '@/lib/assetGroups'
 import type { Asset, RecurringTransaction, Transaction } from '@/lib/types'
 import CatIcon from '@/components/ui/CatIcon'
@@ -92,17 +92,9 @@ function isSheetTxType(type: string): type is TxType {
   return type === 'expense' || type === 'income' || type === 'transfer' || type === 'loan_repayment'
 }
 
-function displayMonthKeyForDate(dateStr: string): string {
-  const date = /^\d{4}-\d{2}-\d{2}$/.test(dateStr)
-    ? new Date(`${dateStr}T00:00:00`)
-    : new Date(dateStr)
-  const displayMonth = getDisplayMonth(Number.isNaN(date.getTime()) ? new Date() : date, getMonthStartDay())
-  return `${displayMonth.year}-${String(displayMonth.month).padStart(2, '0')}`
-}
-
 export default function AddTransactionSheet({ open, onClose, onSaved, onRecurringApplied, mode = 'new', initial, transactionId, defaultDate }: Props) {
   const ledgerRequest = useLedgerRequest()
-  const { categories, assets } = useStore()
+  const { categories, assets, refreshAssets } = useStore()
 
   const [type, setType] = useState<TxType>('expense')
   // 계산기 상태: digits=현재 입력 중 숫자, acc=누산값, op=대기 연산자
@@ -118,6 +110,7 @@ export default function AddTransactionSheet({ open, onClose, onSaved, onRecurrin
   const [content, setContent] = useState('')
   const [note, setNote] = useState('')
   const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState('')
   const [panel, setPanel] = useState<Panel>('amount')
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false)
   const [deleting, setDeleting] = useState(false)
@@ -194,6 +187,7 @@ export default function AddTransactionSheet({ open, onClose, onSaved, onRecurrin
     setOp(null)
     setPanel('amount')
     setSaving(false)
+    setSaveError('')
     setDeleteConfirmOpen(false)
     setDeleting(false)
     setDeleteError('')
@@ -225,6 +219,7 @@ export default function AddTransactionSheet({ open, onClose, onSaved, onRecurrin
   }
 
   function handleType(t: TxType) {
+    if (t !== type) setSelectedRecurringId('')
     setType(t)
     setCatId('')
     if (t === 'loan_repayment') {
@@ -295,8 +290,11 @@ export default function AddTransactionSheet({ open, onClose, onSaved, onRecurrin
   async function submit(continueAdding: boolean) {
     if (!isValid || saving) return
     setSaving(true)
+    setSaveError('')
 
+    const fromTemplate = mode === 'new' && selectedRecurringId
     const payload = {
+      ...(fromTemplate ? { recurring_id: selectedRecurringId, month_start_day: getMonthStartDay() } : {}),
       type,
       amount,
       date,
@@ -319,14 +317,8 @@ export default function AddTransactionSheet({ open, onClose, onSaved, onRecurrin
         body: JSON.stringify(payload),
       })
       if (res.ok) {
-        if (mode === 'new' && selectedRecurringId) {
-          await ledgerRequest(`/api/recurring/${selectedRecurringId}`, {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ last_applied_month: displayMonthKeyForDate(date) }),
-          })
-          onRecurringApplied?.()
-        }
+        refreshAssets()
+        if (fromTemplate) onRecurringApplied?.()
         onSaved?.()
         if (continueAdding) {
           resetCalc('')
@@ -334,14 +326,16 @@ export default function AddTransactionSheet({ open, onClose, onSaved, onRecurrin
           setNote('')
           setSelectedRecurringId('')
           setPanel('amount')
-          setSaving(false)
         } else {
           onClose()
         }
       } else {
-        setSaving(false)
+        const result = await res.json()
+        setSaveError(result.error || '거래를 저장하지 못했습니다.')
       }
     } catch {
+      setSaveError('저장 결과를 확인하지 못했습니다. 입력을 유지한 채 다시 시도해주세요.')
+    } finally {
       setSaving(false)
     }
   }
@@ -360,6 +354,7 @@ export default function AddTransactionSheet({ open, onClose, onSaved, onRecurrin
         return
       }
       setDeleteConfirmOpen(false)
+      refreshAssets()
       onSaved?.()
       onClose()
     } catch {
@@ -453,6 +448,7 @@ export default function AddTransactionSheet({ open, onClose, onSaved, onRecurrin
           </div>
         </div>
 
+        {saveError && <p role="alert" className="px-4 pb-2 text-sm text-[var(--color-expense)]">{saveError}</p>}
         {/* Type tabs */}
         <div className="shrink-0 mx-4 mb-2">
           <div className="grid grid-cols-4 p-[3px] bg-[var(--color-surface-sub)] rounded-xl">

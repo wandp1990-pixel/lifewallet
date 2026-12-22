@@ -1,3 +1,4 @@
+import { requireRecurringDay } from './validation'
 import { ownerApi } from '@/lib/ledger-api'
 import { NextRequest, NextResponse } from 'next/server'
 import db, { initDb } from '@/lib/db'
@@ -36,6 +37,8 @@ async function handlePOST(req: NextRequest) {
   await initDb()
   const body = await req.json()
 
+  const day = body.day_of_month === undefined ? 1 : body.day_of_month
+  requireRecurringDay(day)
   const r: RecurringTransaction = {
     id: generateId('rec'),
     type: body.type,
@@ -47,7 +50,7 @@ async function handlePOST(req: NextRequest) {
     content: body.content ?? '',
     note: body.note ?? '',
     fee: body.fee ?? 0,
-    day_of_month: body.day_of_month ?? 1,
+    day_of_month: day,
     enabled: true,
     last_applied_month: '',
     created_at: new Date().toISOString(),

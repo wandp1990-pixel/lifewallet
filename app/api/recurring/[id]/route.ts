@@ -1,3 +1,4 @@
+import { requireRecurringDay } from '../validation'
 import { ownerApi } from '@/lib/ledger-api'
 import { NextRequest, NextResponse } from 'next/server'
 import db from '@/lib/db'
@@ -15,6 +16,7 @@ async function handlePATCH(req: NextRequest, { params }: { params: Promise<{ id:
   if (!existing.rows[0]) return NextResponse.json({ error: 'not found' }, { status: 404 })
   const existingRow = existing.rows[0] as Record<string, unknown>
 
+  if (body.day_of_month !== undefined) requireRecurringDay(body.day_of_month)
   const nextValue = { ...existingRow, ...body, id } as unknown as RecurringTransaction
   const assets = (await db.execute({ sql: 'SELECT id, group_type, visible, balance FROM assets' })).rows as unknown as Pick<Asset, 'id' | 'group_type' | 'visible' | 'balance'>[]
   const categories = (await db.execute({ sql: 'SELECT id, type, visible FROM categories' })).rows as unknown as Pick<Category, 'id' | 'type' | 'visible'>[]
