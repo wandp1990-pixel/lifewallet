@@ -1,6 +1,7 @@
 import { getBudgetForMonth } from './budget'
 import { assetBalanceDelta, estimateLoanPayoff, getDebtBalance, getExpenseAmount, getLoanRepaymentAmount, getOutflowAmount, isDebtAssetType } from './finance'
-import { getMonthRange } from './monthStart'
+import { validDate } from './ledger-errors'
+import { getDisplayMonth, getMonthRange } from './monthStart'
 import type { Asset, AssetGroupType, Budget, Category, Essentiality, RecurringTransaction, SavingsGoal, Transaction, WishlistItem } from './types'
 import { formatAmount } from './utils'
 
@@ -300,10 +301,6 @@ function changeRate(current: number, previous: number): number | null {
 function ratio(numerator: number, denominator: number): number {
   if (denominator <= 0) return 0
   return (numerator / denominator) * 100
-}
-
-function monthsBetween(from: Date, to: Date): number {
-  return Math.max(1, (to.getFullYear() - from.getFullYear()) * 12 + to.getMonth() - from.getMonth() + 1)
 }
 
 function getMonthKey(year: number, month: number) {
@@ -961,7 +958,11 @@ function getSavingsNetChange(transactions: Transaction[], assets: Asset[]): numb
   return transactions.reduce((sum, tx) => {
     if (tx.type === 'income'  && savingsIds.has(tx.asset_id))    return sum + tx.amount
     if (tx.type === 'expense' && savingsIds.has(tx.asset_id))    return sum - tx.amount
-    if (tx.type === 'loan_repayment' && savingsIds.has(tx.to_asset_id)) return sum + tx.amount
+    if (tx.type === 'loan_repayment') {
+      // 상환 출금은 이자를 포함한다. 대출 자산 자체가 저축 추적 대상인 경우 기존 집계 기준을 유지한다.
+      if (savingsIds.has(tx.from_asset_id)) sum -= tx.amount
+      if (savingsIds.has(tx.to_asset_id)) sum += tx.amount
+    }
     if (tx.type === 'transfer') {
       if (savingsIds.has(tx.to_asset_id))   sum += tx.amount
       if (savingsIds.has(tx.from_asset_id)) sum -= (tx.amount + (tx.fee ?? 0))
@@ -1095,7 +1096,6 @@ export function buildMonthlyReport(input: MonthlyReportInput): MonthlyReport {
     })
     .sort((a, b) => b.amount - a.amount)
 
-  const reportDate = new Date(`${year}-${String(month).padStart(2, '0')}-01T00:00:00`)
   const reportDateKey = `${year}-${String(month).padStart(2, '0')}-01`
   const loanTransactions = transactions.filter(t => t.type === 'loan_repayment')
   // loanAssets(loan 한정)는 예측·권고·연간 전망의 대출 상환 투영에 사용(monthly_payment·interest 필드 의존).
@@ -1180,8 +1180,12 @@ export function buildMonthlyReport(input: MonthlyReportInput): MonthlyReport {
 
   const savingsGoalsReport = savingsGoals.map(goal => {
     const remainingAmount = goalRemaining(goal)
-    const requiredMonthlySavings = goal.target_date
-      ? Math.ceil(remainingAmount / monthsBetween(reportDate, new Date(`${goal.target_date}T00:00:00`)))
+    // Count inclusive ledger periods, including the part of a period in the next calendar month.
+    const deadline = validDate(goal.target_date)
+      ? getDisplayMonth(new Date(`${goal.target_date}T00:00:00`), monthStartDay)
+      : null
+    const requiredMonthlySavings = deadline
+      ? Math.ceil(remainingAmount / Math.max(1, (deadline.year - year) * 12 + deadline.month - month + 1))
       : null
     // 목표별 페이스: asset_id 있으면 연결 자산 페이스를 잔여액 비중 안분(합 0이면 균등), 없으면 전체 평균 폴백.
     let goalPace: number
@@ -1250,26 +1254,30 @@ export function buildMonthlyReport(input: MonthlyReportInput): MonthlyReport {
   const nextRecurringExpenses = recurringTransactions
     .filter(tx => tx.enabled && tx.type === 'expense')
     .reduce((sum, tx) => sum + tx.amount, 0)
-  const nextRecurringLoanPayments = recurringTransactions
-    .filter(tx => tx.enabled && tx.type === 'loan_repayment')
+  // Exclude a paid-off loan only when its balance at this report's cutoff is known.
+  const paidOffIds = new Set(loanAssets
+    .filter(asset => balanceAsOf(asset) === 0 && (!asset.balance_date || asset.balance_date <= to))
+    .map(asset => asset.id))
+  const scheduledLoans = loanAssets.filter(asset => !paidOffIds.has(asset.id) && (asset.monthly_payment ?? 0) > 0)
+  const nextRecurring = recurringTransactions.filter(tx => tx.enabled && (
+    tx.type === 'expense' || (tx.type === 'loan_repayment' && !paidOffIds.has(tx.to_asset_id))
+  ))
+  const nextRecurringLoanPayments = nextRecurring
+    .filter(tx => tx.type === 'loan_repayment')
     .reduce((sum, tx) => sum + tx.amount, 0)
-  const nextLoanPayments = Math.max(
-    loanAssets.reduce((sum, asset) => sum + (asset.monthly_payment ?? 0), 0),
-    nextRecurringLoanPayments
-  )
+  const scheduledPayments = scheduledLoans.reduce((sum, asset) => sum + (asset.monthly_payment ?? 0), 0)
+  const nextLoanPayments = Math.max(scheduledPayments, nextRecurringLoanPayments)
   const nextBaseExpense = Math.max(nextBudgetedExpense, nextRecurringExpenses)
   const nextWishlistAmount = nextWishlist.reduce((sum, item) => sum + item.price, 0)
   const forecastBreakdown = [
     { label: '생활비 기준', amount: nextBaseExpense, source: nextBudgetedExpense >= nextRecurringExpenses ? '예산' : '반복' },
-    { label: '대출 상환', amount: nextLoanPayments, source: loanAssets.some(asset => (asset.monthly_payment ?? 0) > 0) ? '대출' : '반복' },
+    { label: '대출 상환', amount: nextLoanPayments, source: scheduledPayments >= nextRecurringLoanPayments ? '대출' : '반복' },
     { label: '예정 이벤트', amount: nextWishlistAmount, source: '위시' },
   ].filter(item => item.amount > 0)
   const nextItems = [
-    ...recurringTransactions
-      .filter(tx => tx.enabled && (tx.type === 'expense' || tx.type === 'loan_repayment'))
+    ...nextRecurring
       .map(tx => ({ label: tx.content || (tx.type === 'loan_repayment' ? '반복 대출 상환' : '반복 지출'), amount: tx.amount, source: '반복' })),
-    ...loanAssets
-      .filter(asset => (asset.monthly_payment ?? 0) > 0)
+    ...scheduledLoans
       .map(asset => ({ label: asset.name, amount: asset.monthly_payment ?? 0, source: '대출' })),
     ...nextWishlist.map(item => ({ label: item.name, amount: item.price, source: item.type === 'event' ? '이벤트' : '위시' })),
   ].sort((a, b) => b.amount - a.amount)

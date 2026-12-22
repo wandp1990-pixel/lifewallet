@@ -244,5 +244,32 @@ console.log('§10 mainItems 금액 상위 3')
   check('mainItems = 금액 내림차순 상위 3', JSON.stringify(day?.mainItems) === JSON.stringify(['big', 'mid', 'small']), day?.mainItems)
 }
 
+console.log('저축 목표 회계월과 다음 달 지출 전망')
+{
+  const goal = { id: 'g', name: 'g', target_amount: 1000, current_amount: 100, target_date: '2026-01-24', asset_id: '', memo: '', created_at: '' }
+  const recurring = { ...tx({ type: 'loan_repayment', to_asset_id: 'loan', amount: 100 }), day_of_month: 1, enabled: true, last_applied_month: '' }
+  const input = baseInput({
+    year: 2025, month: 12, monthStartDay: 25,
+    assets: [asset({ id: 'sav', group_type: 'savings', savings_tracking: true }), asset({ id: 'loan', group_type: 'loan', balance: 0, monthly_payment: 100 })],
+    transactions: [
+      tx({ date: '2026-01-01', type: 'income', amount: 1000, asset_id: 'sav' }),
+      tx({ date: '2026-01-02', type: 'loan_repayment', amount: 100, fee: 10, from_asset_id: 'sav', to_asset_id: 'loan' }),
+    ],
+    recurringTransactions: [recurring],
+    savingsGoals: [goal, { ...goal, id: 'g2', target_date: '2026-01-25' }],
+    wishlist: [false, true].map(done => ({
+      id: String(done), name: 'wish', type: 'wish' as const, price: 200, priority: 2 as const, target_date: '2026-01-25', is_done: done, memo: '', created_at: '',
+    })),
+  })
+  const report = buildMonthlyReport(input)
+  check('저축 계좌에서 나간 대출 상환은 이자 포함 차감', report.summary.savingsRate === 90 && report.savingsSummary.avgMonthlySavings === 900)
+  check('같은 회계월 목표는 잔여 전액 필요', report.savingsSummary.goals[0].requiredMonthlySavings === 900)
+  check('다음 회계월 목표는 두 달에 안분', report.savingsSummary.goals[1].requiredMonthlySavings === 450)
+  check('완납한 대출은 다음 달 상환 예정액에서 제외', report.nextMonthForecast.loanPayments === 0 && report.nextMonthForecast.recurringOutflow === 0)
+  check('미완료 위시만 다음 달에 반영', report.nextMonthForecast.wishlistEvents === 200 && report.nextMonthForecast.totalPlannedOutflow === 200)
+  const earlier = buildMonthlyReport({ ...input, laterTransactions: [tx({ type: 'loan_repayment', date: '2026-02-01', amount: 100, to_asset_id: 'loan' })] })
+  check('보고월 이후 완납 대출은 당시의 상환 예정액 유지', earlier.nextMonthForecast.loanPayments === 100)
+}
+
 console.log(`\n결과: ${pass} pass / ${fail} fail`)
 process.exit(fail === 0 ? 0 : 1)

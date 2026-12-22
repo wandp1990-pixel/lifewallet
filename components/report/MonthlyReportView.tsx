@@ -5,6 +5,7 @@ import type { ReactNode } from 'react'
 import useSWR from 'swr'
 import { AlertTriangle, ChevronDown, ChevronLeft, ChevronRight, CircleDollarSign, Landmark, PieChart as PieChartIcon, PiggyBank, Scale, Sparkles, Target, WalletCards } from 'lucide-react'
 import { PieChart, Pie, Cell, ResponsiveContainer, ComposedChart, Area, Bar, XAxis, YAxis, Tooltip, CartesianGrid } from 'recharts'
+import { savingsProgress } from '@/lib/savings'
 import { fetcher } from '@/lib/fetcher'
 import { getCurrentDisplayMonth, getMonthStartDay } from '@/lib/monthStart'
 import type { MonthlyReport } from '@/lib/report'
@@ -617,7 +618,7 @@ const SAVINGS_STATUS: Record<MonthlyReport['savingsSummary']['goals'][number]['s
 
 function SavingsSummary({ report }: { report: MonthlyReport }) {
   const s = report.savingsSummary
-  const progress = s.totalTarget > 0 ? (s.totalCurrent / s.totalTarget) * 100 : 0
+  const progress = savingsProgress(s.totalCurrent, s.totalTarget)
   const summary = s.goals.length === 0 ? '목표 없음' : `${s.goals.length}목표 · 달성 ${formatPercent(progress, 0)}`
   return (
     <Section title="저축 현황" summary={summary}>
@@ -630,6 +631,7 @@ function SavingsSummary({ report }: { report: MonthlyReport }) {
         {report.savingsSummary.goals.length === 0 ? (
           <p className="px-4 py-8 text-center text-sm text-[var(--color-text-sub)] md:px-5">등록된 저축 목표가 없습니다.</p>
         ) : report.savingsSummary.goals.map(goal => {
+          const percent = savingsProgress(goal.currentAmount, goal.targetAmount)
           const status = SAVINGS_STATUS[goal.status]
           const barColor = status?.bar ?? 'bg-[var(--color-income)]'
           return (
@@ -640,11 +642,11 @@ function SavingsSummary({ report }: { report: MonthlyReport }) {
                   {status && (
                     <span className={cn('rounded-full bg-[var(--color-surface-sub)] px-2 py-0.5 text-[11px] font-semibold', status.text)}>{status.label}</span>
                   )}
-                  <span className="tabular-nums text-[var(--color-text-body)]">{formatPercent(goal.progress, 0)}</span>
+                  <span className="tabular-nums text-[var(--color-text-body)]">{formatPercent(percent, 0)}</span>
                 </div>
               </div>
               <div className="mt-2 h-2 overflow-hidden rounded-full bg-[var(--color-surface-sub)]">
-                <div className={cn('h-full', barColor)} style={{ width: `${Math.min(goal.progress, 100)}%` }} />
+                <div className={cn('h-full', barColor)} style={{ width: `${percent}%` }} />
               </div>
               <p className="mt-2 text-[12px] text-[var(--color-text-sub)]">
                 남은 금액 {formatAmount(goal.remainingAmount)}원
