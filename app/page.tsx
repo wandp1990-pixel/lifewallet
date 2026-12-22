@@ -4,6 +4,7 @@ import { useState, useEffect, useMemo } from 'react'
 import useSWR from 'swr'
 import { ChevronLeft, ChevronRight, ArrowUpDown, Repeat, Search, Plus } from 'lucide-react'
 import { useStore } from '@/lib/store'
+import { categoryBreakdown } from '@/lib/statistics'
 import { ledgerList, type FilterType, type SortType } from '@/lib/ledger-list'
 import type { Transaction, RecurringTransaction, Memo } from '@/lib/types'
 import { formatRecurringSchedule, formatAmount, todayStr } from '@/lib/utils'
@@ -179,11 +180,7 @@ export default function LedgerPage() {
   const filterableCategories = categories.filter(c => usedCategories.has(c.id) || c.id === categoryFilter)
 
   // 요약 탭 - 소비 카테고리별 지출
-  const catExpense: Record<string, number> = {}
-  for (const t of view === 'summary' ? filtered : []) {
-    if (t.type !== 'expense') continue
-    catExpense[t.category_id] = (catExpense[t.category_id] ?? 0) + t.amount
-  }
+  const catExpense = view === 'summary' ? categoryBreakdown(filtered, categories, 'expense').rows : []
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden">
@@ -468,25 +465,20 @@ export default function LedgerPage() {
               </div>
             ))}
           </div>
-          {Object.keys(catExpense).length > 0 && (
+          {catExpense.length > 0 && (
             <div className="bg-[var(--color-surface)] rounded-2xl border border-[var(--color-border)] overflow-hidden">
               <div className="px-4 py-3 border-b border-[var(--color-border)]">
                 <p className="text-[13px] font-semibold text-[var(--color-text-sub)]">소비 카테고리별 지출</p>
               </div>
-              {Object.entries(catExpense)
-                .sort(([, a], [, b]) => b - a)
-                .map(([catId, amount]) => {
-                  const cat = categories.find(c => c.id === catId)
-                  return (
-                    <div key={catId} className="flex items-center justify-between px-4 py-3 border-b border-[var(--color-border)] last:border-0">
-                      <span className="flex min-w-0 items-center gap-2 text-[14px] text-[var(--color-text)]">
-                        <CatIcon icon={cat?.icon || 'box'} id={catId} size={24} />
-                        <span className="truncate">{cat?.name ?? '미분류'}</span>
-                      </span>
-                      <span className="text-[15px] font-semibold tabular-nums text-[var(--color-expense)]">-{formatAmount(amount)}원</span>
-                    </div>
-                  )
-                })}
+              {catExpense.map(({ id, amount, name, icon }) => (
+                <div key={id} className="flex items-center justify-between px-4 py-3 border-b border-[var(--color-border)] last:border-0">
+                  <span className="flex min-w-0 items-center gap-2 text-[14px] text-[var(--color-text)]">
+                    <CatIcon icon={icon} id={id} size={24} />
+                    <span className="truncate">{name}</span>
+                  </span>
+                  <span className="text-[15px] font-semibold tabular-nums text-[var(--color-expense)]">-{formatAmount(amount)}원</span>
+                </div>
+              ))}
             </div>
           )}
         </div>
