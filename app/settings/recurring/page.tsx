@@ -12,6 +12,7 @@ import { useStore } from '@/lib/store'
 import { transactionFields } from '@/components/transaction/transactionFields'
 import { isDebtAssetType, validateTransactionInput } from '@/lib/finance'
 import { formatRecurringSchedule, formatAmount } from '@/lib/utils'
+import { parseWonInput, wonInputProps } from '@/lib/won-input'
 import type { RecurringTransaction, TransactionType } from '@/lib/types'
 
 const TYPE_LABELS: Record<string, string> = {
@@ -35,16 +36,6 @@ const TYPE_SIGN: Record<string, string> = {
   loan_repayment: '-',
 }
 
-function fmtInput(s: string): string {
-  const digits = s.replace(/\D/g, '')
-  if (!digits) return ''
-  return Number(digits).toLocaleString('ko-KR')
-}
-
-function parseAmount(s: string): number {
-  return Number(s.replace(/,/g, '')) || 0
-}
-
 function withSelectedCategories<T extends { id: string }>(base: T[], all: T[], selectedIds: string[]): T[] {
   const map = new Map(base.map(category => [category.id, category]))
   for (const id of selectedIds.filter(Boolean)) {
@@ -64,7 +55,7 @@ interface FormState {
   to_asset_id: string
   content: string
   note: string
-  day_of_month: number | ''
+  day_of_month: string
 }
 
 const defaultForm = (): FormState => ({
@@ -77,7 +68,7 @@ const defaultForm = (): FormState => ({
   to_asset_id: '',
   content: '',
   note: '',
-  day_of_month: 1,
+  day_of_month: '1',
 })
 
 export default function RecurringPage() {
@@ -111,7 +102,7 @@ export default function RecurringPage() {
       to_asset_id: r.to_asset_id,
       content: r.content,
       note: r.note,
-      day_of_month: r.day_of_month,
+      day_of_month: String(r.day_of_month),
     })
     setMenuOpen(null)
     setSaveError('')
@@ -149,8 +140,8 @@ export default function RecurringPage() {
   }
 
   function handleSave() {
-    if (!isValid || form.day_of_month === '') return
-    return saveRecurring(editing?.id, { ...fields, content: form.content, note: form.note, day_of_month: form.day_of_month })
+    if (!isValid || !fields) return
+    return saveRecurring(editing?.id, { ...fields, content: form.content, note: form.note, day_of_month: Number(form.day_of_month) })
   }
 
   const needsAsset = form.type === 'income' || form.type === 'expense'
@@ -168,14 +159,12 @@ export default function RecurringPage() {
     ? loanAssets.filter(a => a.id !== form.from_asset_id)
     : selectableAssets.filter(a => a.id !== form.from_asset_id)
 
-  const fields = transactionFields({
-    ...form,
-    amount: parseAmount(form.amountStr),
-    fee: parseAmount(form.feeStr),
-  })
-  const validationError = validateTransactionInput(fields, assets, categories, needsAsset ? [form.category_id] : [])
-  const validDay = form.day_of_month !== '' && form.day_of_month >= 1 && form.day_of_month <= 31
-  const isValid = validDay && form.content.trim() !== '' && validationError === null
+  const amount = parseWonInput(form.amountStr)
+  const fee = parseWonInput(form.feeStr)
+  const fields = amount === null || fee === null ? null : transactionFields({ ...form, amount, fee })
+  const validDay = /^(?:0?[1-9]|[12][0-9]|3[01])$/.test(form.day_of_month)
+  const isValid = validDay && form.content.trim() !== '' && fields !== null &&
+    validateTransactionInput(fields, assets, categories, needsAsset ? [form.category_id] : []) === null
 
   return (
     <>
@@ -272,13 +261,16 @@ export default function RecurringPage() {
               <input
                 type="text"
                 inputMode="numeric"
-                value={form.amountStr}
-                onChange={e => setForm(f => ({ ...f, amountStr: fmtInput(e.target.value) }))}
+                aria-invalid={amount === null || (form.amountStr !== '' && amount === 0)}
+                {...wonInputProps(form.amountStr, amountStr => setForm(f => ({ ...f, amountStr })))}
                 placeholder="0"
                 className="flex-1 min-w-0 border-0 bg-transparent outline-none text-right !text-[18px] font-bold py-[13px] placeholder:text-[var(--color-text-placeholder)]"
               />
               <span className="shrink-0 text-[var(--color-text-sub)] text-sm">원</span>
             </div>
+            {form.amountStr !== '' && (amount === null || amount === 0) && (
+              <p role="alert" className="text-sm text-[var(--color-expense)]">금액은 1원 이상의 정수로 입력해 주세요.</p>
+            )}
           </div>
 
           {/* 내용 */}
@@ -301,16 +293,17 @@ export default function RecurringPage() {
                 type="text"
                 inputMode="numeric"
                 pattern="[0-9]*"
-                maxLength={2}
+                aria-invalid={!validDay}
                 value={form.day_of_month}
                 onChange={e => {
-                  const digits = e.target.value.replace(/\D/g, '')
-                  setForm(f => ({ ...f, day_of_month: digits ? Number(digits) : '' }))
+                  const day = e.currentTarget.value
+                  setForm(f => ({ ...f, day_of_month: day }))
                 }}
                 className="flex-1 min-w-0 border-0 bg-transparent outline-none text-right !text-[16px] py-[13px] placeholder:text-[var(--color-text-placeholder)]"
               />
               <span className="shrink-0 text-[var(--color-text-sub)] text-sm">일</span>
             </div>
+            {!validDay && <p role="alert" className="text-sm text-[var(--color-expense)]">적용일을 1일부터 31일 사이로 입력해 주세요.</p>}
           </div>
 
           {/* 자산 (income/expense) */}
@@ -366,13 +359,18 @@ export default function RecurringPage() {
                     type="text"
                     inputMode="numeric"
                     aria-label={form.type === 'loan_repayment' ? '이자' : '수수료'}
-                    value={form.feeStr}
-                    onChange={e => setForm(f => ({ ...f, feeStr: fmtInput(e.target.value) }))}
+                    aria-invalid={fee === null}
+                    {...wonInputProps(form.feeStr, feeStr => setForm(f => ({ ...f, feeStr })))}
                     placeholder="0"
                     className="flex-1 min-w-0 border-0 bg-transparent outline-none text-right !text-[16px] py-[13px] placeholder:text-[var(--color-text-placeholder)]"
                   />
                   <span className="shrink-0 text-[var(--color-text-sub)] text-sm">원</span>
                 </div>
+                {fee === null && (
+                  <p role="alert" className="text-sm text-[var(--color-expense)]">
+                    {form.type === 'loan_repayment' ? '이자는' : '수수료는'} 0원 이상의 정수로 입력해 주세요.
+                  </p>
+                )}
               </div>
             </>
           )}
@@ -409,7 +407,6 @@ export default function RecurringPage() {
             />
           </div>
 
-          {!validDay && <p className="text-sm text-[var(--color-expense)]">적용일을 1일부터 31일 사이로 입력해 주세요.</p>}
           {saveError && <p role="alert" className="text-sm text-[var(--color-expense)]">{saveError}</p>}
           <button
             onClick={handleSave}

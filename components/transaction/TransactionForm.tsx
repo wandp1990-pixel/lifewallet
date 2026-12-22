@@ -2,6 +2,7 @@
 
 import { useTransactionDelete } from '@/components/transaction/useTransactionDelete'
 import { useLedgerRequest } from '@/lib/use-ledger-request'
+import { parseWonInput, wonInputProps } from '@/lib/won-input'
 
 import { useState, useEffect, useRef } from 'react'
 import { useRouter } from 'next/navigation'
@@ -44,16 +45,6 @@ const TYPES: TxType[] = ['income', 'expense', 'transfer', 'loan_repayment']
 
 function fmtNum(n: number): string {
   return n > 0 ? n.toLocaleString('ko-KR') : ''
-}
-
-function parseNum(s: string): number {
-  return parseInt(s.replace(/,/g, ''), 10) || 0
-}
-
-function fmtInput(s: string): string {
-  const digits = s.replace(/\D/g, '')
-  if (!digits) return ''
-  return Number(digits).toLocaleString('ko-KR')
 }
 
 function withSelectedAssets<T extends { id: string }>(base: T[], all: T[], selectedIds: string[]): T[] {
@@ -145,18 +136,24 @@ export default function TransactionForm({ mode, initial, transactionId, wishlist
     setError('')
   }
 
-  const fields = transactionFields({
-    type: form.type,
-    amount: parseNum(form.amount),
-    category_id: form.categoryId,
-    asset_id: form.assetId,
-    from_asset_id: form.fromAssetId,
-    to_asset_id: form.toAssetId,
-    fee: parseNum(form.fee),
-  })
+  const amount = parseWonInput(form.amount)
+  const fee = showFromTo ? parseWonInput(form.fee) : 0
 
   async function submit(continueAfter: boolean) {
     if (busy) return
+    if (amount === null || fee === null) {
+      setError(amount === null ? '금액은 1원 이상 100조 원 이하의 정수로 입력해주세요.' : '수수료와 이자는 0 이상 100조 원 이하의 정수로 입력해주세요.')
+      return
+    }
+    const fields = transactionFields({
+      type: form.type,
+      amount,
+      category_id: form.categoryId,
+      asset_id: form.assetId,
+      from_asset_id: form.fromAssetId,
+      to_asset_id: form.toAssetId,
+      fee,
+    })
     const errMsg = validateFormTransaction(fields, form.date, assets, categories, mode === 'edit' ? initial : undefined)
     if (errMsg) { setError(errMsg); return }
 
@@ -274,8 +271,8 @@ export default function TransactionForm({ mode, initial, transactionId, wishlist
             <input
               type="text"
               inputMode="numeric"
-              value={form.amount}
-              onChange={e => set('amount', fmtInput(e.target.value))}
+              {...wonInputProps(form.amount, value => set('amount', value))}
+              aria-invalid={amount === null}
               placeholder="0"
               className="flex-1 text-right text-[28px] font-bold text-[var(--color-text)] bg-transparent py-4 outline-none placeholder:text-[var(--color-text-placeholder)]"
             />
@@ -365,8 +362,8 @@ export default function TransactionForm({ mode, initial, transactionId, wishlist
                 type="text"
                 inputMode="numeric"
                 aria-label={form.type === 'loan_repayment' ? '이자' : '수수료'}
-                value={form.fee}
-                onChange={e => set('fee', fmtInput(e.target.value))}
+                {...wonInputProps(form.fee, value => set('fee', value))}
+                aria-invalid={fee === null}
                 placeholder="0"
                 className="flex-1 text-right text-[16px] text-[var(--color-text)] bg-transparent py-2.5 outline-none placeholder:text-[var(--color-text-placeholder)]"
               />
