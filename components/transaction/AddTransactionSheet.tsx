@@ -81,8 +81,7 @@ function fmtKorean(n: number): string {
 interface Props {
   open: boolean
   onClose: () => void
-  onSaved?: () => void
-  onRecurringApplied?: () => void
+  recurringList: RecurringTransaction[]
   mode?: 'new' | 'edit'
   initial?: Transaction
   transactionId?: string
@@ -94,9 +93,9 @@ function isSheetTxType(type: string): type is TxType {
   return type === 'expense' || type === 'income' || type === 'transfer' || type === 'loan_repayment'
 }
 
-export default function AddTransactionSheet({ open, onClose, onSaved, onRecurringApplied, mode = 'new', initial, transactionId, defaultDate }: Props) {
+export default function AddTransactionSheet({ open, onClose, recurringList, mode = 'new', initial, transactionId, defaultDate }: Props) {
   const ledgerRequest = useLedgerRequest()
-  const { categories, assets, refreshAssets } = useStore()
+  const { categories, assets, transactionsChanged } = useStore()
 
   const [type, setType] = useState<TxType>('expense')
   // 계산기 상태: digits=현재 입력 중 숫자, acc=누산값, op=대기 연산자
@@ -115,12 +114,10 @@ export default function AddTransactionSheet({ open, onClose, onSaved, onRecurrin
   const [saveError, setSaveError] = useState('')
   const [panel, setPanel] = useState<Panel>('amount')
   const { openDelete, dialogProps } = useTransactionDelete(() => {
-    refreshAssets()
-    onSaved?.()
+    transactionsChanged()
     onClose()
   })
   const busy = saving || dialogProps.open
-  const [recurringList, setRecurringList] = useState<RecurringTransaction[]>([])
   const [selectedRecurringId, setSelectedRecurringId] = useState('')
 
   // 평가된 금액: op가 대기 중이면 누산값과 현재 입력을 계산, 아니면 현재 입력값
@@ -194,16 +191,6 @@ export default function AddTransactionSheet({ open, onClose, onSaved, onRecurrin
     setSaving(false)
     setSaveError('')
   }, [open])
-
-  useEffect(() => {
-    if (!open || mode !== 'new') return
-    ledgerRequest('/api/recurring')
-      .then(r => r.ok ? r.json() : [])
-      .then((data: RecurringTransaction[]) => {
-        setRecurringList(Array.isArray(data) ? data.filter(r => r.enabled && isSheetTxType(r.type)) : [])
-      })
-      .catch(() => setRecurringList([]))
-  }, [open, mode])
 
   useEffect(() => {
     if (!open) return
@@ -315,9 +302,7 @@ export default function AddTransactionSheet({ open, onClose, onSaved, onRecurrin
         body: JSON.stringify(payload),
       })
       if (res.ok) {
-        refreshAssets()
-        if (fromTemplate) onRecurringApplied?.()
-        onSaved?.()
+        transactionsChanged({ recurring: !!fromTemplate })
         if (continueAdding) {
           resetCalc('')
           setFeeStr('')
@@ -351,7 +336,7 @@ export default function AddTransactionSheet({ open, onClose, onSaved, onRecurrin
     ? `${acc.toLocaleString('ko-KR')} ${OP_SYMBOL[op]}${digits ? ' ' + parseInt(digits, 10).toLocaleString('ko-KR') : ''}`
     : ''
 
-  const recurringOptions = recurringList.filter(r => isSheetTxType(r.type))
+  const recurringOptions = recurringList.filter(r => r.enabled && isSheetTxType(r.type))
 
   const selectedCat = currentCats.find(c => c.id === catId)
   const assetById = (id: string) => assets.find(a => a.id === id)

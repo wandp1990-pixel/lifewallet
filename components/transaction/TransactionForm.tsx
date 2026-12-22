@@ -97,7 +97,7 @@ function txToForm(tx: Partial<Transaction>): FormState {
 export default function TransactionForm({ mode, initial, transactionId, wishlistItem }: Props) {
   const ledgerRequest = useLedgerRequest()
   const router = useRouter()
-  const { categories, assets, refreshAssets, updateWishlistItem } = useStore()
+  const { categories, assets, transactionsChanged, updateWishlistItem } = useStore()
 
   const [form, setForm] = useState<FormState>(() => txToForm(initial ?? {}))
   const [saving, setSaving] = useState(false)
@@ -105,7 +105,7 @@ export default function TransactionForm({ mode, initial, transactionId, wishlist
   const [suggestions, setSuggestions] = useState<string[]>([])
   const [showSuggestions, setShowSuggestions] = useState(false)
   const { openDelete, dialogProps } = useTransactionDelete(() => {
-    refreshAssets()
+    transactionsChanged()
     router.back()
   })
   const busy = saving || dialogProps.open
@@ -188,7 +188,7 @@ export default function TransactionForm({ mode, initial, transactionId, wishlist
         return
       }
 
-      refreshAssets()
+      transactionsChanged()
       if (wishlistItem) updateWishlistItem({ ...wishlistItem, is_done: true })
       if (continueAfter) {
         setForm(f => ({ ...f, amount: '', content: '', note: '', fee: '' }))

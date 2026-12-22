@@ -1,6 +1,10 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
+import useSWR from 'swr'
+import { useLedgerRequest } from '@/lib/use-ledger-request'
+import { fetcher } from '@/lib/fetcher'
+import ConfirmDialog from '@/components/ui/ConfirmDialog'
 import { Plus, Repeat } from 'lucide-react'
 import SlideUpSheet from '@/components/ui/SlideUpSheet'
 import ActionMenu from '@/components/ui/ActionMenu'
@@ -77,9 +81,9 @@ const defaultForm = (): FormState => ({
 })
 
 export default function RecurringPage() {
-  const { assets, categories } = useStore()
-  const [list, setList] = useState<RecurringTransaction[]>([])
-  const [loading, setLoading] = useState(true)
+  const { assets, categories, recurringChanged } = useStore()
+  const ledgerRequest = useLedgerRequest()
+  const { data: list = [], isLoading: loading, error: loadError, mutate: reload } = useSWR<RecurringTransaction[]>('/api/recurring', fetcher)
   const [sheetOpen, setSheetOpen] = useState(false)
   const [editing, setEditing] = useState<RecurringTransaction | null>(null)
   const [form, setForm] = useState<FormState>(defaultForm())
@@ -87,13 +91,6 @@ export default function RecurringPage() {
   const [saveError, setSaveError] = useState('')
   const [menuOpen, setMenuOpen] = useState<string | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<RecurringTransaction | null>(null)
-
-  useEffect(() => {
-    fetch('/api/recurring')
-      .then(r => r.json())
-      .then((data: RecurringTransaction[]) => setList(data))
-      .finally(() => setLoading(false))
-  }, [])
 
   function openAdd() {
     setEditing(null)
@@ -121,49 +118,39 @@ export default function RecurringPage() {
     setSheetOpen(true)
   }
 
-  async function toggleEnabled(r: RecurringTransaction) {
-    const res = await fetch(`/api/recurring/${r.id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ enabled: !r.enabled }),
-    })
-    if (res.ok) {
-      const updated: RecurringTransaction = await res.json()
-      setList(prev => prev.map(x => x.id === updated.id ? updated : x))
-    }
+  async function saveRecurring(id: string | undefined, body?: Partial<RecurringTransaction>) {
+    if (saving) return
+    const method = body ? (id ? 'PATCH' : 'POST') : 'DELETE'
     setMenuOpen(null)
-  }
-
-  async function confirmDelete() {
-    if (!deleteTarget) return
-    const res = await fetch(`/api/recurring/${deleteTarget.id}`, { method: 'DELETE' })
-    if (res.ok) setList(prev => prev.filter(x => x.id !== deleteTarget.id))
-    setDeleteTarget(null)
-  }
-
-  async function handleSave() {
-    if (!isValid || saving) return
-
     setSaving(true)
     setSaveError('')
     try {
-      const res = await fetch(editing ? `/api/recurring/${editing.id}` : '/api/recurring', {
-        method: editing ? 'PATCH' : 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...fields, content: form.content, note: form.note, day_of_month: form.day_of_month }),
+      const res = await ledgerRequest(id ? `/api/recurring/${encodeURIComponent(id)}` : '/api/recurring', {
+        method,
+        ...(body && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
       })
       const result = await res.json()
       if (!res.ok) {
-        setSaveError(result.error || '반복 거래를 저장하지 못했습니다.')
+        setSaveError(res.status < 500 && typeof result?.error === 'string'
+          ? result.error : '반복 거래 변경을 확인하지 못했습니다. 다시 시도해 주세요.')
         return
       }
-      setList(prev => editing ? prev.map(x => x.id === result.id ? result : x) : [...prev, result])
+      if (method === 'DELETE' ? result?.ok !== true : !result?.id || (id && result.id !== id)) {
+        throw new Error()
+      }
       setSheetOpen(false)
+      setDeleteTarget(null)
+      recurringChanged()
     } catch {
-      setSaveError('저장 결과를 확인하지 못했습니다. 다시 저장하기 전에 목록을 새로고침해 주세요.')
+      setSaveError('변경 결과를 확인하지 못했습니다. 같은 내용으로 다시 시도해 주세요.')
     } finally {
       setSaving(false)
     }
+  }
+
+  function handleSave() {
+    if (!isValid || form.day_of_month === '') return
+    return saveRecurring(editing?.id, { ...fields, content: form.content, note: form.note, day_of_month: form.day_of_month })
   }
 
   const needsAsset = form.type === 'income' || form.type === 'expense'
@@ -196,6 +183,7 @@ export default function RecurringPage() {
         <div className="sticky top-0 z-10 bg-[var(--color-surface)] border-b border-[var(--color-border)] px-4 py-3 flex items-center justify-between">
           <h1 className="text-[17px] font-bold text-[var(--color-text)]">반복 거래</h1>
           <button
+            disabled={saving || loading || !!loadError}
             onClick={openAdd}
             className="flex h-11 items-center gap-1 rounded-lg bg-[var(--color-primary)] px-4 text-sm font-semibold text-white"
           >
@@ -205,7 +193,15 @@ export default function RecurringPage() {
         </div>
 
         <div className="p-4 space-y-3">
-          {loading ? (
+          {!sheetOpen && !deleteTarget && saveError && (
+            <p role="alert" className="text-sm text-[var(--color-expense)]">{saveError}</p>
+          )}
+          {loadError || !Array.isArray(list) ? (
+            <div role="alert" className="py-16 text-center text-sm text-[var(--color-text-sub)]">
+              반복 거래를 불러오지 못했습니다.
+              <button className="ml-2 underline" onClick={() => void reload()}>다시 시도</button>
+            </div>
+          ) : loading ? (
             <div className="flex items-center justify-center py-16 text-[var(--color-text-sub)]">
               <p className="text-sm">불러오는 중…</p>
             </div>
@@ -213,10 +209,10 @@ export default function RecurringPage() {
             <div className="flex flex-col items-center justify-center py-16 text-[var(--color-text-sub)]">
               <Repeat size={32} className="mb-3 opacity-30" />
               <p className="text-sm mb-1">반복 거래가 없습니다</p>
-              <p className="text-xs">매월 자동 적용할 거래를 등록해보세요</p>
+              <p className="text-xs">매월 반복되는 거래를 등록해보세요</p>
             </div>
           ) : (
-            <div className="bg-[var(--color-surface-sub)] rounded-2xl overflow-hidden">
+            <div inert={saving} className="bg-[var(--color-surface-sub)] rounded-2xl overflow-hidden">
               {list.map((r, i) => (
                 <div
                   key={r.id}
@@ -242,8 +238,8 @@ export default function RecurringPage() {
                     onOpenChange={open => setMenuOpen(open ? r.id : null)}
                     items={[
                       { label: '수정', onSelect: () => openEdit(r) },
-                      { label: r.enabled ? '비활성화' : '활성화', onSelect: () => { void toggleEnabled(r) } },
-                      { label: '삭제', danger: true, onSelect: () => setDeleteTarget(r) },
+                      { label: r.enabled ? '비활성화' : '활성화', onSelect: () => { void saveRecurring(r.id, { enabled: !r.enabled }) } },
+                      { label: '삭제', danger: true, onSelect: () => { setSaveError(''); setDeleteTarget(r) } },
                     ]}
                   />
                 </div>
@@ -254,8 +250,8 @@ export default function RecurringPage() {
       </div>
 
       {/* 추가/수정 폼 시트 */}
-      <SlideUpSheet open={sheetOpen} onClose={() => setSheetOpen(false)} title={editing ? '반복 거래 수정' : '반복 거래 추가'}>
-        <div className="flex flex-col gap-4 pb-safe">
+      <SlideUpSheet open={sheetOpen} onClose={() => { if (!saving) { setSheetOpen(false); setSaveError('') } }} title={editing ? '반복 거래 수정' : '반복 거래 추가'}>
+        <fieldset disabled={saving} className="flex min-w-0 flex-col gap-4 pb-safe">
           {/* 거래 타입 */}
           <div className="grid grid-cols-4 gap-1">
             {(['expense', 'income', 'transfer', 'loan_repayment'] as TransactionType[]).map(t => (
@@ -422,34 +418,18 @@ export default function RecurringPage() {
           >
             {saving ? '저장 중…' : '저장'}
           </button>
-        </div>
+        </fieldset>
       </SlideUpSheet>
 
-      {/* 삭제 확인 */}
-      {deleteTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
-          <div className="bg-[var(--color-surface)] rounded-2xl p-6 mx-4 max-w-sm w-full shadow-[0px_8px_24px_rgba(0,0,0,0.16)]">
-            <p className="text-[16px] font-semibold text-[var(--color-text)] mb-2">반복 거래를 삭제할까요?</p>
-            <p className="text-sm text-[var(--color-text-sub)] mb-6">
-              &ldquo;{deleteTarget.content}&rdquo; 템플릿이 삭제됩니다.
-            </p>
-            <div className="flex gap-3">
-              <button
-                className="flex-1 h-12 rounded-xl border border-[var(--color-border)] text-[var(--color-text)] text-[15px] font-medium"
-                onClick={() => setDeleteTarget(null)}
-              >
-                취소
-              </button>
-              <button
-                className="flex-1 h-12 rounded-xl bg-[var(--color-expense)] text-white text-[15px] font-semibold"
-                onClick={confirmDelete}
-              >
-                삭제
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <ConfirmDialog
+        open={!!deleteTarget}
+        title="반복 거래를 삭제할까요?"
+        description={saveError || `“${deleteTarget?.content}” 템플릿이 삭제됩니다.`}
+        confirmLabel="삭제"
+        loading={saving}
+        onClose={() => { setDeleteTarget(null); setSaveError('') }}
+        onConfirm={() => { if (deleteTarget) void saveRecurring(deleteTarget.id) }}
+      />
     </>
   )
 }

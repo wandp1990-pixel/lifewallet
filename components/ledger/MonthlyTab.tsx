@@ -4,7 +4,7 @@ import { useState, useMemo } from 'react'
 import { ChevronDown, ChevronUp } from 'lucide-react'
 import { getOutflowAmount } from '@/lib/finance'
 import type { Transaction } from '@/lib/types'
-import { formatAmount, todayStr } from '@/lib/utils'
+import { formatAmount, formatNetFlow, todayStr } from '@/lib/utils'
 import { getCurrentDisplayMonth, getMonthRange, getWeekRanges } from '@/lib/monthStart'
 
 const MONTH_NAMES = ['1월', '2월', '3월', '4월', '5월', '6월', '7월', '8월', '9월', '10월', '11월', '12월']
@@ -109,7 +109,7 @@ export default function MonthlyTab({ year, transactions, monthStartDay, loading 
         <div className="mx-4 mt-3 mb-2 bg-[var(--color-surface)] rounded-2xl border border-[var(--color-border)] px-4 py-3 shadow-[0px_1px_6px_rgba(0,0,0,0.06)]">
           <div className="flex items-baseline justify-between mb-2">
             <p className={`text-[22px] font-bold tabular-nums ${summaryMonth.income - summaryMonth.expense >= 0 ? 'text-[var(--color-income)]' : 'text-[var(--color-expense)]'}`}>
-              {summaryMonth.income - summaryMonth.expense >= 0 ? '+' : ''}{formatAmount(Math.abs(summaryMonth.income - summaryMonth.expense))}원
+              {formatNetFlow(summaryMonth.income - summaryMonth.expense)}
             </p>
             <p className="text-[11px] text-[var(--color-text-sub)]">{MONTH_NAMES[summaryMonth.month - 1]} 합계</p>
           </div>
@@ -158,7 +158,7 @@ export default function MonthlyTab({ year, transactions, monthStartDay, loading 
                     </p>
                   )}
                   <p className={`text-[12px] tabular-nums ${net >= 0 ? 'text-[var(--color-income)]' : 'text-[var(--color-expense)]'}`}>
-                    합계 {net >= 0 ? '+' : ''}{formatAmount(Math.abs(net))}원
+                    합계 {formatNetFlow(net)}
                   </p>
                 </div>
                 {isExpanded
@@ -191,7 +191,7 @@ export default function MonthlyTab({ year, transactions, monthStartDay, loading 
                             </p>
                           )}
                           <p className={`text-[12px] tabular-nums ${wNet >= 0 ? 'text-[var(--color-income)]' : 'text-[var(--color-expense)]'}`}>
-                            {wNet === 0 ? '0원' : `${wNet > 0 ? '+' : ''}${formatAmount(Math.abs(wNet))}원`}
+                            {formatNetFlow(wNet)}
                           </p>
                         </div>
                       </div>

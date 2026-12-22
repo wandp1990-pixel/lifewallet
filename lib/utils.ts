@@ -20,6 +20,10 @@ export function formatBalance(balance: number): string {
   return (balance < 0 ? '-' : '') + formatAmount(balance)
 }
 
+export function formatNetFlow(value: number): string {
+  return (value > 0 ? '+' : '') + formatBalance(value) + '원'
+}
+
 export function formatDate(date: string): string {
   const value = date?.trim()
   if (!value) return '날짜 없음'

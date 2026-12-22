@@ -1,8 +1,6 @@
-import { getCurrentDisplayMonth, getMonthRange, getMonthStartDay } from './monthStart'
-import type { Transaction, Category, Asset, Budget, SavingsGoal, WishlistItem, Memo } from './types'
+import type { Category, Asset, Budget, SavingsGoal, WishlistItem, Memo } from './types'
 
 interface StoreData {
-  transactions: Transaction[]
   categories: Category[]
   assets: Asset[]
   budgets: Budget[]
@@ -17,19 +15,13 @@ export interface StoreState extends StoreData {
   failedLoads: StoreKey[]
 }
 
-function urls(): Record<StoreKey, string> {
-  const day = getMonthStartDay()
-  const { year, month } = getCurrentDisplayMonth(day)
-  const { from, to } = getMonthRange(year, month, day)
-  return {
-    transactions: `/api/transactions?from=${from}&to=${to}`,
-    categories: '/api/categories',
-    assets: '/api/assets',
-    budgets: '/api/budget',
-    savingsGoals: '/api/savings',
-    wishlist: '/api/wishlist',
-    memos: '/api/memos',
-  }
+const paths: Record<StoreKey, string> = {
+  categories: '/api/categories',
+  assets: '/api/assets',
+  budgets: '/api/budget',
+  savingsGoals: '/api/savings',
+  wishlist: '/api/wishlist',
+  memos: '/api/memos',
 }
 
 // Each collection has its own active request. A later read or a local write
@@ -44,7 +36,6 @@ export function createStoreLoader(
   const timers = new Set<ReturnType<typeof setTimeout>>()
 
   async function load(keys?: StoreKey[], retries = 3) {
-    const paths = urls()
     const selected = keys ?? Object.keys(paths) as StoreKey[]
     if (!selected.length) return
     const batch = Symbol()
