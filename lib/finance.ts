@@ -11,6 +11,17 @@ export function getDebtBalance(balance: number): number {
   return Math.abs(balance)
 }
 
+export function getManagedBalances(assets: Pick<Asset, 'visible' | 'group_type' | 'balance'>[]) {
+  let totalAssets = 0
+  let totalDebt = 0
+  for (const asset of assets) {
+    if (!asset.visible) continue
+    if (isDebtAssetType(asset.group_type)) totalDebt += getDebtBalance(asset.balance)
+    else totalAssets += asset.balance
+  }
+  return { totalAssets, totalDebt, managedBalance: totalAssets - totalDebt }
+}
+
 export function normalizeAssetBalance(groupType: AssetGroupType, balance: number): number {
   return isDebtAssetType(groupType) ? -Math.abs(balance) : balance
 }

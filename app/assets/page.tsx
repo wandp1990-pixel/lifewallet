@@ -4,8 +4,8 @@ import { useState, useMemo } from 'react'
 import { useRouter } from 'next/navigation'
 import { Plus, ChevronDown, ChevronUp, MoreHorizontal } from 'lucide-react'
 import { useStore } from '@/lib/store'
-import { getDebtBalance, isDebtAssetType } from '@/lib/finance'
-import { formatAmount } from '@/lib/utils'
+import { getDebtBalance, getManagedBalances, isDebtAssetType } from '@/lib/finance'
+import { formatAmount, formatBalance } from '@/lib/utils'
 import AssetForm from '@/components/assets/AssetForm'
 import { ASSET_GROUP_ORDER as GROUP_ORDER, ASSET_GROUP_LABELS as GROUP_LABELS } from '@/lib/assetGroups'
 import type { Asset, AssetGroupType } from '@/lib/types'
@@ -34,15 +34,7 @@ export default function AssetsPage() {
       .map(g => ({ type: g, items: map.get(g)!.sort((a, b) => a.order - b.order) }))
   }, [assets])
 
-  const totalAssets = useMemo(
-    () => assets.filter(a => a.visible && !isDebtAssetType(a.group_type)).reduce((s, a) => s + a.balance, 0),
-    [assets]
-  )
-  const totalDebt = useMemo(
-    () => assets.filter(a => a.visible && isDebtAssetType(a.group_type)).reduce((s, a) => s + getDebtBalance(a.balance), 0),
-    [assets]
-  )
-  const managedBalance = totalAssets - totalDebt
+  const { totalAssets, totalDebt, managedBalance } = useMemo(() => getManagedBalances(assets), [assets])
 
   const trackDetailAssets = useMemo(
     () => assets.filter(a => a.visible && a.track_detail),
@@ -155,13 +147,13 @@ export default function AssetsPage() {
             <div>
               <p className="text-xs text-[var(--color-text-sub)] mb-0.5">관리 잔액</p>
               <p className={`text-3xl font-bold ${managedBalance >= 0 ? 'text-[var(--color-text)]' : 'text-[var(--color-expense)]'}`}>
-                {managedBalance < 0 ? '-' : ''}{formatAmount(managedBalance)}원
+                {formatBalance(managedBalance)}원
               </p>
             </div>
             <div className="flex gap-4 text-sm">
               <div>
                 <p className="text-xs text-[var(--color-text-sub)]">관리 자산</p>
-                <p className="font-semibold text-[var(--color-text)]">{formatAmount(totalAssets)}원</p>
+                <p className="font-semibold text-[var(--color-text)]">{formatBalance(totalAssets)}원</p>
               </div>
               <div>
                 <p className="text-xs text-[var(--color-text-sub)]">관리 부채</p>
@@ -177,11 +169,11 @@ export default function AssetsPage() {
                     <div className="flex items-center justify-between px-2">
                       <span className="text-[11px] font-semibold text-[var(--color-text-sub)]">자산 구성</span>
                       <span className="text-[11px] text-[var(--color-text-placeholder)]">
-                        관리 자산 {formatAmount(totalAssets)}원 기준
+                        관리 자산 {formatBalance(totalAssets)}원 기준
                       </span>
                     </div>
                     {trackDetailRegularAssets.map(a => {
-                      const pct = totalAssets > 0 ? Math.round((a.balance / totalAssets) * 100) : 0
+                      const pct = totalAssets > 0 ? Math.round((a.balance / totalAssets) * 100) : null
                       return (
                         <button
                           key={a.id}
@@ -190,8 +182,8 @@ export default function AssetsPage() {
                         >
                           <span className="min-w-0 truncate text-[var(--color-text-body)]">{a.name}</span>
                           <span className="shrink-0 flex items-baseline gap-2 tabular-nums">
-                            <span className="text-xs text-[var(--color-text-sub)]">{formatAmount(a.balance)}원</span>
-                            <span className="w-9 text-right text-xs text-[var(--color-text-sub)]">{pct}%</span>
+                            <span className="text-xs text-[var(--color-text-sub)]">{formatBalance(a.balance)}원</span>
+                            <span className="w-9 text-right text-xs text-[var(--color-text-sub)]">{pct === null ? '—' : `${pct}%`}</span>
                           </span>
                         </button>
                       )
@@ -260,7 +252,7 @@ export default function AssetsPage() {
                       <span className="text-sm font-semibold text-[var(--color-text)]">{GROUP_LABELS[type]}</span>
                     </div>
                     <span className={`text-sm font-medium ${isDebt ? 'text-[var(--color-expense)]' : 'text-[var(--color-text)]'}`}>
-                      {formatAmount(groupTotal)}원
+                      {formatBalance(groupTotal)}원
                     </span>
                   </button>
 
@@ -292,7 +284,7 @@ export default function AssetsPage() {
                               )}
                             </span>
                             <span className={`shrink-0 text-sm font-semibold ${!asset.visible ? 'text-[var(--color-text-placeholder)]' : isDebt ? 'text-[var(--color-expense)]' : 'text-[var(--color-text)]'}`}>
-                              {!asset.visible ? '집계 제외' : `${formatAmount(isDebt ? getDebtBalance(asset.balance) : asset.balance)}원`}
+                              {!asset.visible ? '집계 제외' : `${formatBalance(isDebt ? getDebtBalance(asset.balance) : asset.balance)}원`}
                             </span>
                           </button>
                           <button

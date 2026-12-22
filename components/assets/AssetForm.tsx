@@ -7,7 +7,7 @@ import { Trash2 } from 'lucide-react'
 import SlideUpSheet from '@/components/ui/SlideUpSheet'
 import { getDebtBalance, isDebtAssetType } from '@/lib/finance'
 import { useStore } from '@/lib/store'
-import { formatAmount, todayStr } from '@/lib/utils'
+import { formatAmount, formatBalance, todayStr } from '@/lib/utils'
 import type { Asset, AssetGroupType } from '@/lib/types'
 
 const GROUP_TYPES: { value: AssetGroupType; label: string }[] = [
@@ -24,10 +24,10 @@ const GROUP_TYPES: { value: AssetGroupType; label: string }[] = [
   { value: 'other', label: '기타' },
 ]
 
-function fmtInput(s: string): string {
+function fmtInput(s: string, signed = false): string {
   const digits = s.replace(/\D/g, '')
-  if (!digits) return ''
-  return Number(digits).toLocaleString('ko-KR')
+  const sign = signed && s.startsWith('-') ? '-' : ''
+  return sign + (digits ? Number(digits).toLocaleString('ko-KR') : '')
 }
 
 function parseNum(s: string): number {
@@ -59,7 +59,7 @@ function assetToForm(asset: Asset): FormState {
     name: asset.name,
     group_type: asset.group_type,
     group_name: asset.group_name,
-    balance: displayBalance !== 0 ? formatAmount(displayBalance) : '',
+    balance: displayBalance !== 0 ? formatBalance(displayBalance) : '',
     balance_date: asset.balance_date ?? '',
     visible: asset.visible,
     track_detail: asset.track_detail,
@@ -148,7 +148,7 @@ export default function AssetForm({ open, onClose, editing }: Props) {
   // 닫혀 있는 동안 거래로 잔액이 바뀌어도 낡은 값이 남지 않도록 열릴 때마다 재동기화. → DESIGN.md LF7
   useEffect(() => {
     if (!open) return
-    setForm(editing ? assetToForm(editing) : DEFAULT_FORM)
+    setForm(editing ? assetToForm(editing) : { ...DEFAULT_FORM, balance_date: todayStr() })
     setPrefillBalance(editing ? parseNum(assetToForm(editing).balance) : 0)
     setError('')
     // editing은 의도적으로 deps에서 제외 — 열려 있는 동안 백그라운드 갱신이 입력을 덮지 않도록.
@@ -165,6 +165,10 @@ export default function AssetForm({ open, onClose, editing }: Props) {
 
   async function handleSubmit() {
     if (!form.name.trim()) { setError('자산 이름을 입력해주세요'); return }
+    if (form.balance === '-' || !Number.isSafeInteger(Number(form.balance.replace(/,/g, '')))) {
+      setError('잔액을 원 단위 정수로 입력해 주세요.')
+      return
+    }
 
     setSaving(true)
     setError('')
@@ -292,7 +296,10 @@ export default function AssetForm({ open, onClose, editing }: Props) {
           <label className="text-xs font-medium text-[var(--color-text-sub)] mb-1.5 block">그룹 유형</label>
           <select
             value={form.group_type}
-            onChange={e => set('group_type', e.target.value as AssetGroupType)}
+            onChange={e => {
+              const group_type = e.target.value as AssetGroupType
+              setForm(f => ({ ...f, group_type, balance: isDebtAssetType(group_type) ? f.balance.replace(/^-/, '') : f.balance }))
+            }}
             className="tds-field"
           >
             {GROUP_TYPES.map(g => (
@@ -325,11 +332,20 @@ export default function AssetForm({ open, onClose, editing }: Props) {
             {isDebtAssetType(form.group_type) ? '부채 금액' : '잔액'}
           </label>
           <div className="flex items-center gap-2 rounded-xl px-4 overflow-hidden" style={{ background: "rgba(0,23,51,0.02)", border: "1px solid rgba(2,32,71,0.05)" }}>
+            {!isDebtAssetType(form.group_type) && (
+              <button
+                type="button"
+                className="h-11 w-11 text-xl text-[var(--color-text-sub)]"
+                aria-label="잔액 부호 전환"
+                aria-pressed={form.balance.startsWith('-')}
+                onClick={() => set('balance', form.balance.startsWith('-') ? form.balance.slice(1) : '-' + form.balance)}
+              >±</button>
+            )}
             <input
               type="text"
               inputMode="numeric"
               value={form.balance}
-              onChange={e => set('balance', fmtInput(e.target.value))}
+              onChange={e => set('balance', fmtInput(e.target.value, !isDebtAssetType(form.group_type)))}
               placeholder="0"
               className="flex-1 min-w-0 text-right text-[22px] font-bold text-[var(--color-text)] bg-transparent py-3 outline-none placeholder:text-[var(--color-text-placeholder)]"
             />

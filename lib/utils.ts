@@ -16,6 +16,10 @@ export function formatRecurringSchedule(
   return parts.join(' · ')
 }
 
+export function formatBalance(balance: number): string {
+  return (balance < 0 ? '-' : '') + formatAmount(balance)
+}
+
 export function formatDate(date: string): string {
   const value = date?.trim()
   if (!value) return '날짜 없음'

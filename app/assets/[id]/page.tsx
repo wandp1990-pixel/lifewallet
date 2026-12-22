@@ -1,12 +1,15 @@
 'use client'
 
 import { use, useEffect, useState } from 'react'
+import useSWR from 'swr'
+import { fetcher } from '@/lib/fetcher'
+import { assetHistory } from '@/lib/assetHistory'
 import { useRouter } from 'next/navigation'
 import { ChevronLeft, Pencil } from 'lucide-react'
 import { savingsDayLabel, savingsProgress } from '@/lib/savings'
 import { useStore } from '@/lib/store'
-import { formatAmount, formatDate } from '@/lib/utils'
-import { assetBalanceDelta, transactionAffectsBalance, estimateLoanPayoff, getDebtBalance, getLoanRepaymentPrincipal, isDebtAssetType } from '@/lib/finance'
+import { formatAmount, formatBalance, formatDate } from '@/lib/utils'
+import { assetBalanceDelta, estimateLoanPayoff, getDebtBalance, getLoanRepaymentPrincipal, isDebtAssetType } from '@/lib/finance'
 import AssetForm from '@/components/assets/AssetForm'
 import type { Asset, Transaction } from '@/lib/types'
 
@@ -14,20 +17,12 @@ interface Props {
   params: Promise<{ id: string }>
 }
 
-function LoanDetail({ assetId }: { assetId: string }) {
-  const { assets } = useStore()
-  const asset = assets.find(a => a.id === assetId)
-  const [repayments, setRepayments] = useState<Transaction[]>([])
+interface DetailProps {
+  asset: Asset
+  transactions: Transaction[]
+}
 
-  useEffect(() => {
-    fetch(`/api/transactions?asset_id=${assetId}`)
-      .then(r => r.json())
-      .then((txs: Transaction[]) => {
-        setRepayments(txs.filter(t => t.type === 'loan_repayment' && t.to_asset_id === assetId))
-      })
-  }, [assetId])
-
-  if (!asset) return null
+function LoanDetail({ asset, transactions }: DetailProps) {
   const payoff = estimateLoanPayoff({
     balance: asset.balance,
     annualInterestRate: asset.interest_rate ?? 0,
@@ -35,19 +30,11 @@ function LoanDetail({ assetId }: { assetId: string }) {
     paymentDay: asset.payment_day ?? 0,
   })
 
-  // 상환 직후 남은 잔액(러닝). 기준일(balance_date) 이후 상환만 잔액에 반영 — 잔액 변동 이력과 동일 규칙.
-  // repayments는 최신순 — 위에서부터 현재 잔액, 아래로 갈수록 상환 전이라 잔액이 큼.
   const repayCut = asset.balance_date
-  const postRepays = repayments.filter(t => transactionAffectsBalance(t, asset))
-  const preRepays = repayments.filter(t => !transactionAffectsBalance(t, asset))
-  let remainingDebt = getDebtBalance(asset.balance)
-  const repayRows = postRepays.map(tx => {
-    const principal = getLoanRepaymentPrincipal(tx)
-    const after = remainingDebt
-    remainingDebt += principal
-    return { tx, principal, after }
-  })
-  const baselineDebt = remainingDebt // 기준일 시점 남은 잔액
+  const { rows, excluded, baseline } = assetHistory(asset, transactions)
+  const isRepayment = (tx: Transaction) => tx.type === 'loan_repayment' && tx.to_asset_id === asset.id
+  const repayRows = rows.filter(({ tx }) => isRepayment(tx))
+  const preRepays = excluded.filter(isRepayment)
 
   return (
     <div className="space-y-4">
@@ -123,24 +110,24 @@ function LoanDetail({ assetId }: { assetId: string }) {
         <div className="px-4 py-3 border-b border-[var(--color-border)]">
           <p className="text-sm font-semibold text-[var(--color-text)]">상환 내역</p>
         </div>
-        {repayments.length === 0 ? (
+        {repayRows.length === 0 && preRepays.length === 0 ? (
           <div className="px-4 py-6 text-center text-sm text-[var(--color-text-sub)]">
             상환 내역이 없습니다
           </div>
         ) : (
           <>
-            {repayRows.map(({ tx, principal, after }) => (
+            {repayRows.map(({ tx, after }) => (
               <div key={tx.id} className="flex items-center justify-between gap-3 px-4 py-3 border-b border-[var(--color-border)]">
                 <div className="min-w-0">
                   <p className="text-sm text-[var(--color-text-body)]">{tx.content || '대출 상환'}</p>
                   <p className="text-xs text-[var(--color-text-sub)]">
                     {formatDate(tx.date)}
-                    {tx.fee > 0 ? ` · 원금 ${formatAmount(principal)}원 · 이자 ${formatAmount(tx.fee)}원` : ''}
+                    {tx.fee > 0 ? ` · 원금 ${formatAmount(getLoanRepaymentPrincipal(tx))}원 · 이자 ${formatAmount(tx.fee)}원` : ''}
                   </p>
                 </div>
                 <div className="shrink-0 text-right">
                   <span className="text-sm font-semibold text-[var(--color-expense)]">-{formatAmount(tx.amount)}원</span>
-                  <p className="text-xs text-[var(--color-text-sub)]">남은 잔액 {formatAmount(after)}원</p>
+                  <p className="text-xs text-[var(--color-text-sub)]">남은 잔액 {formatAmount(getDebtBalance(after))}원</p>
                 </div>
               </div>
             ))}
@@ -152,7 +139,7 @@ function LoanDetail({ assetId }: { assetId: string }) {
                   <p className="text-sm font-medium text-[var(--color-text)]">기준일 잔액</p>
                   <p className="text-xs text-[var(--color-text-sub)]">기준일 {formatDate(repayCut)}</p>
                 </div>
-                <span className="shrink-0 text-sm font-semibold text-[var(--color-expense)]">{formatAmount(baselineDebt)}원</span>
+                <span className="shrink-0 text-sm font-semibold text-[var(--color-expense)]">{formatAmount(getDebtBalance(baseline))}원</span>
               </div>
             )}
 
@@ -183,23 +170,10 @@ function LoanDetail({ assetId }: { assetId: string }) {
   )
 }
 
-function SavingsDetail({ assetId }: { assetId: string }) {
-  const { assets, savingsGoals } = useStore()
-  const asset = assets.find(a => a.id === assetId)
-  const [history, setHistory] = useState<Transaction[]>([])
+function SavingsDetail({ asset, transactions }: DetailProps) {
+  const { savingsGoals } = useStore()
   const router = useRouter()
-
-  useEffect(() => {
-    fetch(`/api/transactions?asset_id=${assetId}`)
-      .then(r => r.json())
-      .then((txs: Transaction[]) => {
-        setHistory(txs.filter(t => t.asset_id === assetId || t.from_asset_id === assetId || t.to_asset_id === assetId))
-      })
-  }, [assetId])
-
-  if (!asset) return null
-
-  const linkedGoals = savingsGoals.filter(g => g.asset_id === assetId)
+  const linkedGoals = savingsGoals.filter(g => g.asset_id === asset.id)
 
   return (
     <div className="space-y-4">
@@ -245,30 +219,18 @@ function SavingsDetail({ assetId }: { assetId: string }) {
       </div>
 
       {/* 입출금 내역 */}
-      <BalanceHistory asset={asset} transactions={history} />
+      <BalanceHistory asset={asset} transactions={transactions} />
     </div>
   )
 }
 
-function BalanceHistory({ asset, transactions }: { asset: Asset; transactions: Transaction[] }) {
+function BalanceHistory({ asset, transactions }: DetailProps) {
   const isDebt = isDebtAssetType(asset.group_type)
   // 헤더 잔액 표기와 동일 규칙(부채는 절댓값)으로 잔액을 표시.
-  const showBalance = (v: number) => formatAmount(isDebt ? getDebtBalance(v) : v)
+  const showBalance = (v: number) => formatBalance(isDebt ? getDebtBalance(v) : v)
 
   const cut = asset.balance_date
-  // 기준일 이후 거래만 잔액에 반영(잔액 자동 계산 로직과 동일). 그 외는 참고용.
-  const post = transactions.filter(t => transactionAffectsBalance(t, asset))
-  const pre = transactions.filter(t => !transactionAffectsBalance(t, asset))
-
-  // post는 최신순(API: date DESC). 위에서부터 "거래 직후 잔액" = 현재 잔액에서 더 최신 거래 델타를 뺀 값.
-  let running = asset.balance
-  const postRows = post.map(tx => {
-    const delta = assetBalanceDelta(tx, asset.id)
-    const after = running
-    running -= delta
-    return { tx, delta, after }
-  })
-  const baselineAmount = running // 모든 post 델타를 되돌린 값 = 기준일 시점 잔액
+  const { rows: postRows, excluded: pre, baseline: baselineAmount } = assetHistory(asset, transactions)
 
   const deltaSpan = (delta: number) => {
     const sign = delta > 0 ? '+' : delta < 0 ? '-' : ''
@@ -327,21 +289,6 @@ function BalanceHistory({ asset, transactions }: { asset: Asset; transactions: T
   )
 }
 
-function GenericDetail({ assetId }: { assetId: string }) {
-  const { assets } = useStore()
-  const asset = assets.find(a => a.id === assetId)
-  const [transactions, setTransactions] = useState<Transaction[]>([])
-
-  useEffect(() => {
-    fetch(`/api/transactions?asset_id=${assetId}`)
-      .then(r => r.json())
-      .then((txs: Transaction[]) => setTransactions(txs))
-  }, [assetId])
-
-  if (!asset) return null
-  return <BalanceHistory asset={asset} transactions={transactions} />
-}
-
 export default function AssetDetailPage({ params }: Props) {
   const { id } = use(params)
   const router = useRouter()
@@ -350,6 +297,10 @@ export default function AssetDetailPage({ params }: Props) {
 
   const asset = assets.find(a => a.id === id)
   const shouldRedirectToAssets = ready && asset && !asset.track_detail
+  const { data: transactions, error, mutate } = useSWR<Transaction[]>(
+    ready && asset?.track_detail ? ['asset-history', id, asset.balance_date, asset.balance] : null,
+    () => fetcher<Transaction[]>(`/api/transactions?asset_id=${encodeURIComponent(id)}`),
+  )
 
   useEffect(() => {
     if (shouldRedirectToAssets) {
@@ -392,8 +343,8 @@ export default function AssetDetailPage({ params }: Props) {
             </button>
             <div className="text-center">
               <h1 className="text-[17px] font-bold text-[var(--color-text)]">{asset.name}</h1>
-              <p className={`text-lg font-bold ${['card', 'minus_account', 'loan', 'insurance'].includes(asset.group_type) ? 'text-[var(--color-expense)]' : 'text-[var(--color-text)]'}`}>
-                {formatAmount(isDebtAssetType(asset.group_type) ? getDebtBalance(asset.balance) : asset.balance)}원
+              <p className={`text-lg font-bold ${isDebtAssetType(asset.group_type) ? 'text-[var(--color-expense)]' : 'text-[var(--color-text)]'}`}>
+                {formatBalance(isDebtAssetType(asset.group_type) ? getDebtBalance(asset.balance) : asset.balance)}원
               </p>
             </div>
             <button
@@ -407,12 +358,19 @@ export default function AssetDetailPage({ params }: Props) {
         </div>
 
         <div className="p-4">
-          {asset.group_type === 'loan' ? (
-            <LoanDetail assetId={id} />
+          {error ? (
+            <div role="alert" className="text-center text-sm text-[var(--color-text-sub)]">
+              <p>거래 내역을 불러오지 못했습니다.</p>
+              <button className="p-3 text-[var(--color-primary)]" onClick={() => void mutate()}>다시 시도</button>
+            </div>
+          ) : !transactions ? (
+            <p className="text-center text-sm text-[var(--color-text-sub)]">거래 내역을 불러오는 중…</p>
+          ) : asset.group_type === 'loan' ? (
+            <LoanDetail asset={asset} transactions={transactions} />
           ) : asset.group_type === 'savings' ? (
-            <SavingsDetail assetId={id} />
+            <SavingsDetail asset={asset} transactions={transactions} />
           ) : (
-            <GenericDetail assetId={id} />
+            <BalanceHistory asset={asset} transactions={transactions} />
           )}
         </div>
       </div>
