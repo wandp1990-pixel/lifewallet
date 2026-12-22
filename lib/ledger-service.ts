@@ -1,4 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
+import { categorySnapshot, categoryValues } from './category-settings'
 import type { Transaction as DbTransaction, InValue } from '@libsql/client'
 import db, { initDb, rowToAsset } from './db'
 import {
@@ -106,7 +108,18 @@ export async function audit(
   before: unknown,
   after: unknown,
 ) {
-  await tx.execute({
+  await tx.execute(auditStatement(requestId, action, entity, id, before, after))
+}
+
+function auditStatement(
+  requestId: string,
+  action: string,
+  entity: string,
+  id: string,
+  before: unknown,
+  after: unknown,
+) {
+  return {
     sql: 'INSERT INTO ledger_audit (id,request_id,action,entity,entity_id,before_json,after_json,created_at) VALUES (?,?,?,?,?,?,?,?)',
     args: [
       randomUUID(),
@@ -118,7 +131,7 @@ export async function audit(
       JSON.stringify(after),
       new Date().toISOString(),
     ],
-  })
+  }
 }
 export async function ledgerWrite(
   operation: string,
@@ -718,11 +731,12 @@ export function categoryRow(row: Row) {
     visible: Boolean(row.visible),
     is_system: Boolean(row.is_system),
     budget_excluded: Boolean(row.budget_excluded),
-  }
+    default_asset_id: row.default_asset_id ?? '',
+  } as Category
 }
-export async function saveCategory(tx: LedgerTx, requestId: string, data: Data, id?: string) {
+
+function prepareCategory(requestId: string, data: Data, old: Row | null) {
   onlyFields(data, categoryFields)
-  const old = id ? await requireRow(tx, 'categories', id) : null
   checkPrimitiveFields(
     data,
     ['visible', 'budget_excluded'],
@@ -754,36 +768,79 @@ export async function saveCategory(tx: LedgerTx, requestId: string, data: Data, 
     })
   if (!['needs', 'wants', 'savings', 'unexpected'].includes(next.essentiality))
     fail('INVALID_INPUT', '유효한 essentiality가 필요합니다.')
-  if (next.default_asset_id) await requireRow(tx, 'assets', next.default_asset_id)
   if (data.order !== undefined) next.ord = data.order
   delete next.order
   next.visible = next.visible ? 1 : 0
   next.budget_excluded = next.type === 'expense' && next.budget_excluded ? 1 : 0
-  const fields = Object.keys(next)
-  if (old)
-    await tx.execute({
-      sql:
-        'UPDATE categories SET ' +
-        fields
-          .filter((k) => k !== 'id')
-          .map((k) => k + '=?')
-          .join(',') +
-        ' WHERE id=?',
-      args: [...fields.filter((k) => k !== 'id').map((k) => next[k]), id!],
-    })
-  else
-    await tx.execute({
-      sql:
-        'INSERT INTO categories (' +
-        fields.join(',') +
-        ') VALUES (' +
-        fields.map(() => '?').join(',') +
-        ')',
-      args: fields.map((k) => next[k]),
-    })
-  await audit(tx, requestId, old ? 'update' : 'create', 'category', next.id, old, next)
-  return { category: categoryRow(next) }
+  const fields = Object.keys(next).filter(k => !old || k !== 'id')
+  const values = fields.map(k => next[k])
+  const write = old
+    ? {
+        sql: 'UPDATE categories SET ' + fields.map(k => k + '=?').join(',') + ' WHERE id=?',
+        args: [...values, old.id],
+      }
+    : {
+        sql: 'INSERT INTO categories (' + fields.join(',') + ') VALUES (' + fields.map(() => '?').join(',') + ')',
+        args: values,
+      }
+  const log = auditStatement(requestId, old ? 'update' : 'create', 'category', next.id, old, next)
+  return { category: categoryRow(next), statements: [write, log] }
 }
+
+export async function saveCategory(tx: LedgerTx, requestId: string, data: Data, id?: string) {
+  const old = id ? await requireRow(tx, 'categories', id) : null
+  const { category, statements } = prepareCategory(requestId, data, old)
+  if (category.default_asset_id) await requireRow(tx, 'assets', category.default_asset_id)
+  await tx.batch(statements)
+  return { category }
+}
+
+// A settings save contains the complete ordered list for one type. Omitting a row never deletes it.
+export async function saveCategorySettings(tx: LedgerTx, requestId: string, data: Data) {
+  onlyFields(data, ['type', 'previous', 'items', 'deletedIds'])
+  const { type, previous, items, deletedIds } = data
+  if (type !== 'income' && type !== 'expense' && type !== 'asset')
+    fail('INVALID_INPUT', '카테고리 유형을 확인해주세요.')
+  if (!Array.isArray(previous) || !Array.isArray(items) || !Array.isArray(deletedIds))
+    fail('INVALID_INPUT', '카테고리 목록을 확인해주세요.')
+
+  const { rows } = await tx.execute({ sql: 'SELECT * FROM categories WHERE type=?', args: [type] })
+  if (!isDeepStrictEqual(previous, categorySnapshot(rows.map(categoryRow))))
+    fail('CONFLICT', '다른 곳에서 카테고리가 변경됐습니다. 새로고침 후 다시 확인해주세요.')
+
+  const remaining = new Map(rows.map(row => [String(row.id), row]))
+  function take(id: unknown) {
+    const row = typeof id === 'string' && remaining.get(id)
+    if (!row) fail('INVALID_INPUT', '중복되거나 잘못된 카테고리입니다.')
+    remaining.delete(String(row.id))
+    return row
+  }
+  for (const id of deletedIds) take(id)
+  const assets = new Set<string>()
+  const statements = items.flatMap((item, order) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item))
+      fail('INVALID_INPUT', '카테고리 정보를 확인해주세요.')
+    onlyFields(item, ['id', 'name', 'icon', 'essentiality', 'budget_excluded', 'default_asset_id'])
+    const { id, ...values } = item
+    const old = id === null ? null : take(id)
+    if (old && old.ord === order && isDeepStrictEqual(values, categoryValues(categoryRow(old)))) return []
+    const prepared = prepareCategory(requestId, { ...values, type, order }, old)
+    if (prepared.category.default_asset_id) assets.add(prepared.category.default_asset_id)
+    return prepared.statements
+  })
+  if (remaining.size) fail('INVALID_INPUT', '저장할 카테고리 목록에 누락된 항목이 있습니다.')
+  if (assets.size) {
+    const available = new Set((await tx.execute('SELECT id FROM assets')).rows.map(r => r.id))
+    for (const id of assets) {
+      if (!available.has(id)) fail('NOT_FOUND', '기본 자산을 다시 선택해주세요.')
+    }
+  }
+  for (const id of deletedIds) await deleteCategory(tx, requestId, id)
+  // Reordering can change most rows. Batch the writes and their audit entries in one round trip.
+  if (statements.length) await tx.batch(statements)
+  return { ok: true }
+}
+
 export async function deleteAsset(tx: LedgerTx, requestId: string, id: string) {
   const asset = await requireRow(tx, 'assets', id)
   const linked = 'asset_id=? OR from_asset_id=? OR to_asset_id=?'

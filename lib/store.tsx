@@ -29,7 +29,7 @@ interface StoreActions {
   addCategory: (c: Category) => void
   updateCategory: (c: Category) => void
   deleteCategory: (id: string) => void
-  reorderCategories: (categories: Category[]) => void
+  applyCategorySettings: (categories: Category[], deletedIds: string[]) => void
 
   updateBudgets: (year: number, month: number, changes: BudgetChange[]) => void
 
@@ -148,7 +148,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     addCategory: (c) => setState(s => ({ ...s, categories: [...s.categories, c] })),
     updateCategory: (c) => setState(s => ({ ...s, categories: s.categories.map(x => x.id === c.id ? c : x) })),
     deleteCategory: (id) => setState(s => ({ ...s, categories: s.categories.filter(x => x.id !== id) })),
-    reorderCategories: (categories) => setState(s => ({ ...s, categories })),
+    applyCategorySettings: (categories, deletedIds) => setState(s => ({
+      ...s,
+      categories,
+      transactions: deletedIds.length
+        ? s.transactions.map(t => deletedIds.includes(t.category_id) ? { ...t, category_id: '' } : t)
+        : s.transactions,
+    })),
 
     updateBudgets: (year, month, changes) => setState(s => ({
       ...s,

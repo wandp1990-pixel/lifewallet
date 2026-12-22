@@ -11,7 +11,7 @@ export default async function CategoriesByTypePage({
 
   return (
     <div className="p-4 md:p-6 max-w-2xl mx-auto">
-      <CategoriesView type={type} />
+      <CategoriesView key={type} type={type} />
     </div>
   )
 }

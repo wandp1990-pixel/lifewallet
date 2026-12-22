@@ -1,8 +1,9 @@
 'use client'
 
+import { useState } from 'react'
 import { useLedgerRequest } from '@/lib/use-ledger-request'
-
-import { useEffect, useRef, useState } from 'react'
+import { categorySnapshot, categoryValues } from '@/lib/category-settings'
+import ConfirmDialog from '@/components/ui/ConfirmDialog'
 import { ChevronUp, ChevronDown, Plus } from 'lucide-react'
 import { useStore } from '@/lib/store'
 import type { Category, Essentiality } from '@/lib/types'
@@ -19,140 +20,88 @@ interface CategoriesViewProps {
 
 export default function CategoriesView({ type }: CategoriesViewProps) {
   const ledgerRequest = useLedgerRequest()
-  const { categories, ready, reorderCategories } = useStore()
-  const [localItems, setLocalItems] = useState<LocalCategory[]>([])
-  const [deletedIds, setDeletedIds] = useState<Set<string>>(new Set())
-  const [sheetOpen, setSheetOpen] = useState(false)
-  const [editing, setEditing] = useState<LocalCategory | null>(null)
+  const { categories, ready, applyCategorySettings } = useStore()
+  const [draft, setDraft] = useState<{
+    original: Category[]
+    items: LocalCategory[]
+    deletedIds: string[]
+  } | null>(null)
+  const [modal, setModal] = useState<{
+    original: Category[]
+    editing?: LocalCategory
+    deleting?: LocalCategory
+  } | null>(null)
+  const { editing, deleting } = modal ?? {}
   const [saving, setSaving] = useState(false)
-  const [dirty, setDirty] = useState(false)
-  const initialized = useRef(false)
+  const [error, setError] = useState('')
+  // Keep the same baseline through background store refreshes, even while the first form is open.
+  const original = draft?.original ?? modal?.original ?? categories.filter(c => c.type === type).sort((a, b) => a.order - b.order)
+  const localItems: LocalCategory[] = draft?.items ?? original
+  const deletedIds = draft?.deletedIds ?? []
 
-  useEffect(() => {
-    if (!ready || initialized.current) return
-    initialized.current = true
-    setLocalItems(
-      categories
-        .filter(c => c.type === type)
-        .sort((a, b) => a.order - b.order)
-    )
-  }, [ready, categories, type])
+  function change(items: LocalCategory[], removed = deletedIds) {
+    setError('')
+    setDraft({ original, items, deletedIds: removed })
+  }
 
   function openAdd() {
-    setEditing(null)
-    setSheetOpen(true)
+    setModal({ original })
   }
 
   function openEdit(cat: LocalCategory) {
-    setEditing(cat)
-    setSheetOpen(true)
+    setModal({ original, editing: cat })
   }
 
   function handleSubmit(values: { name: string; icon: string; essentiality: Essentiality; budget_excluded: boolean; default_asset_id: string }) {
     if (editing) {
-      setLocalItems(prev => prev.map(item =>
-        item.id === editing.id ? { ...item, ...values } : item
-      ))
+      change(localItems.map(item => item.id === editing.id ? { ...item, ...values } : item))
     } else {
-      const nextOrder = localItems.length > 0
-        ? Math.max(...localItems.map(i => i.order)) + 1
-        : 0
-      setLocalItems(prev => [...prev, {
-        id: `_tmp_${Date.now()}_${Math.random().toString(36).slice(2)}`,
-        type,
-        name: values.name,
-        icon: values.icon,
-        order: nextOrder,
-        visible: true,
-        is_system: false,
-        essentiality: values.essentiality,
-        budget_excluded: values.budget_excluded,
-        default_asset_id: values.default_asset_id,
-        _isNew: true,
+      change([...localItems, {
+        ...values, id: crypto.randomUUID(), type, order: localItems.length,
+        visible: true, is_system: false, _isNew: true,
       }])
     }
-    setDirty(true)
-    setSheetOpen(false)
+    setModal(null)
   }
 
   function handleDelete(cat: LocalCategory) {
-    setLocalItems(prev => prev.filter(i => i.id !== cat.id))
-    if (!cat._isNew) setDeletedIds(prev => new Set([...prev, cat.id]))
-    setDirty(true)
+    change(localItems.filter(i => i.id !== cat.id), cat._isNew ? deletedIds : [...deletedIds, cat.id])
+    setModal(null)
   }
 
   function move(index: number, direction: -1 | 1) {
     const target = index + direction
     if (target < 0 || target >= localItems.length) return
-    setLocalItems(prev => {
-      const next = [...prev]
-      ;[next[index], next[target]] = [next[target], next[index]]
-      return next.map((item, i) => ({ ...item, order: i }))
-    })
-    setDirty(true)
+    const next = [...localItems]
+    ;[next[index], next[target]] = [next[target], next[index]]
+    change(next)
   }
 
   async function handleSave() {
+    if (saving || !draft) return
     setSaving(true)
+    setError('')
     try {
-      // 1. 삭제
-      await Promise.all([...deletedIds].map(id =>
-        ledgerRequest(`/api/categories/${id}`, { method: 'DELETE' })
-      ))
-
-      // 2. 위치 기반 order 재부여
-      const itemsWithOrder = localItems.map((item, i) => ({ ...item, order: i }))
-
-      // 3. 새 카테고리 생성 (순서대로, tempId → realId 매핑)
-      const newItems = itemsWithOrder.filter(i => i._isNew)
-      const tempToReal = new Map<string, Category>()
-      for (const item of newItems) {
-        const res = await ledgerRequest('/api/categories', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ name: item.name, icon: item.icon, type, order: item.order, essentiality: item.essentiality, budget_excluded: item.budget_excluded, default_asset_id: item.default_asset_id }),
-        })
-        if (!res.ok) throw new Error('카테고리 추가에 실패했습니다')
-        tempToReal.set(item.id, await res.json())
-      }
-
-      // 4. 기존 카테고리 변경사항 업데이트
-      const origMap = new Map(categories.filter(c => c.type === type).map(c => [c.id, c]))
-      await Promise.all(
-        itemsWithOrder
-          .filter(item => {
-            if (item._isNew) return false
-            const orig = origMap.get(item.id)
-            return orig && (orig.name !== item.name || orig.icon !== item.icon || orig.order !== item.order || orig.essentiality !== item.essentiality || orig.budget_excluded !== item.budget_excluded || orig.default_asset_id !== item.default_asset_id)
-          })
-          .map(item =>
-            ledgerRequest(`/api/categories/${item.id}`, {
-              method: 'PATCH',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ name: item.name, icon: item.icon, order: item.order, essentiality: item.essentiality, budget_excluded: item.budget_excluded, default_asset_id: item.default_asset_id }),
-            })
-          )
-      )
-
-      // 5. tempId를 실제 ID로 교체한 최종 목록 생성
-      const savedItems: Category[] = itemsWithOrder.map(item => {
-        if (item._isNew) {
-          const real = tempToReal.get(item.id)
-          return real ?? ({ ...item, _isNew: undefined } as Category)
-        }
-        const { _isNew: _, ...rest } = item
-        return rest as Category
+      const res = await ledgerRequest('/api/categories', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          type,
+          previous: categorySnapshot(original),
+          items: localItems.map(item => ({ id: item._isNew ? null : item.id, ...categoryValues(item) })),
+          deletedIds,
+        }),
       })
-
-      // 6. store 전체 categories 교체 (다른 타입 보존)
-      const otherTypeCategories = categories.filter(c => c.type !== type)
-      reorderCategories([...otherTypeCategories, ...savedItems])
-
-      setLocalItems(savedItems)
-      setDeletedIds(new Set())
-      setDirty(false)
-    } catch (err) {
-      alert(err instanceof Error ? err.message : '저장에 실패했습니다')
+      const result = await res.json()
+      if (!res.ok || !Array.isArray(result)) {
+        setError(res.status < 500 && typeof result?.error === 'string'
+          ? result.error : '저장 결과를 확인하지 못했습니다. 다시 시도해주세요.')
+        return
+      }
+      applyCategorySettings(result, deletedIds)
+      setDraft(null)
+    } catch {
+      setError('저장 결과를 확인하지 못했습니다. 변경 내용을 유지한 채 다시 시도해주세요.')
     } finally {
       setSaving(false)
     }
@@ -174,6 +123,7 @@ export default function CategoriesView({ type }: CategoriesViewProps) {
         <button
           type="button"
           onClick={openAdd}
+          disabled={!ready || saving}
           className="flex h-11 items-center gap-1 rounded-xl bg-[var(--color-primary)] px-4 text-sm font-semibold text-white hover:bg-[var(--color-primary-hover)] transition-colors"
         >
           <Plus size={16} strokeWidth={2.5} />
@@ -191,6 +141,7 @@ export default function CategoriesView({ type }: CategoriesViewProps) {
           <button
             type="button"
             onClick={openAdd}
+            disabled={!ready || saving}
             className="h-11 px-4 rounded-xl border border-[var(--color-primary)] text-[var(--color-primary)] text-sm font-semibold hover:bg-[var(--color-primary-subtle)] transition-colors"
           >
             카테고리 추가
@@ -209,7 +160,7 @@ export default function CategoriesView({ type }: CategoriesViewProps) {
                 <button
                   type="button"
                   onClick={() => move(index, -1)}
-                  disabled={index === 0}
+                  disabled={saving || index === 0}
                   className="w-7 h-6 flex items-center justify-center text-[var(--color-text-sub)] disabled:opacity-30 hover:text-[var(--color-text)]"
                   aria-label="위로"
                 >
@@ -218,7 +169,7 @@ export default function CategoriesView({ type }: CategoriesViewProps) {
                 <button
                   type="button"
                   onClick={() => move(index, 1)}
-                  disabled={index === localItems.length - 1}
+                  disabled={saving || index === localItems.length - 1}
                   className="w-7 h-6 flex items-center justify-center text-[var(--color-text-sub)] disabled:opacity-30 hover:text-[var(--color-text)]"
                   aria-label="아래로"
                 >
@@ -228,14 +179,16 @@ export default function CategoriesView({ type }: CategoriesViewProps) {
               <button
                 type="button"
                 onClick={() => openEdit(cat)}
-                className="flex-1 flex items-center gap-2 py-2 text-left"
+                disabled={saving}
+                className="min-w-0 flex-1 flex items-center gap-2 py-2 text-left"
               >
                 <CatIcon icon={cat.icon || 'box'} id={cat.id} size={36} />
                 <span className="text-[15px] text-[var(--color-text)] truncate">{cat.name}</span>
               </button>
               <button
                 type="button"
-                onClick={() => handleDelete(cat)}
+                onClick={() => cat._isNew ? handleDelete(cat) : setModal({ original, deleting: cat })}
+                disabled={saving}
                 className="text-sm px-2 py-1 text-[var(--color-expense)] hover:opacity-80"
               >
                 삭제
@@ -245,7 +198,8 @@ export default function CategoriesView({ type }: CategoriesViewProps) {
         </ul>
       )}
 
-      {dirty && (
+      {error && <p role="alert" className="text-sm text-[var(--color-expense)]">{error}</p>}
+      {draft && (
         <button
           type="button"
           onClick={handleSave}
@@ -256,13 +210,22 @@ export default function CategoriesView({ type }: CategoriesViewProps) {
         </button>
       )}
 
+      <ConfirmDialog
+        open={!!deleting}
+        title={`‘${deleting?.name}’ 카테고리를 삭제할까요?`}
+        description="저장하기를 누르면 연결된 거래와 반복 거래는 미분류로 변경됩니다."
+        confirmLabel="삭제"
+        onConfirm={() => deleting && handleDelete(deleting)}
+        onClose={() => setModal(null)}
+      />
+
       <SlideUpSheet
-        open={sheetOpen}
-        onClose={() => setSheetOpen(false)}
+        open={!!modal && !deleting}
+        onClose={() => setModal(null)}
         title={editing ? '카테고리 수정' : '카테고리 추가'}
       >
         <CategoryForm
-          initial={editing ? { name: editing.name, icon: editing.icon, essentiality: editing.essentiality, budget_excluded: editing.budget_excluded, default_asset_id: editing.default_asset_id } : undefined}
+          initial={editing && categoryValues(editing)}
           onSubmit={handleSubmit}
           submitLabel={editing ? '수정' : '추가'}
           showEssentiality={type === 'expense'}
