@@ -2,7 +2,7 @@
 
 import { useState } from 'react'
 import { MoreHorizontal, Trash2, Pencil, Check } from 'lucide-react'
-import { useStore } from '@/lib/store'
+import { useWishlistMutation } from './useWishlistMutation'
 import { formatAmount } from '@/lib/utils'
 import WishlistCompleteDialog from './WishlistCompleteDialog'
 import type { WishlistItem } from '@/lib/types'
@@ -16,27 +16,14 @@ interface Props {
 }
 
 export default function WishlistItemRow({ item, onEdit }: Props) {
-  const { updateWishlistItem, deleteWishlistItem } = useStore()
+  const { save, saving, error, setError } = useWishlistMutation()
   const [menuOpen, setMenuOpen] = useState(false)
   const [confirming, setConfirming] = useState(false)
   const [completeDialog, setCompleteDialog] = useState(false)
 
   function handleToggle() {
-    if (!item.is_done) {
-      setCompleteDialog(true)
-    } else {
-      fetch(`/api/wishlist/${item.id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ is_done: false }),
-      })
-      updateWishlistItem({ ...item, is_done: false })
-    }
-  }
-
-  async function handleDelete() {
-    await fetch(`/api/wishlist/${item.id}`, { method: 'DELETE' })
-    deleteWishlistItem(item.id)
+    if (item.is_done) void save('PATCH', item.id, { is_done: false })
+    else setCompleteDialog(true)
   }
 
   return (
@@ -45,6 +32,8 @@ export default function WishlistItemRow({ item, onEdit }: Props) {
         {/* 완료 토글 */}
         <button
           onClick={handleToggle}
+          disabled={saving}
+          aria-label={`${item.name} ${item.is_done ? '완료 취소' : '완료'}`}
           className={`w-6 h-6 rounded-full border-2 flex items-center justify-center flex-shrink-0 transition-colors ${item.is_done ? 'bg-[var(--color-primary)] border-[var(--color-primary)]' : 'border-[var(--color-border-strong)]'}`}
         >
           {item.is_done && <Check size={13} className="text-white" strokeWidth={3} />}
@@ -92,7 +81,7 @@ export default function WishlistItemRow({ item, onEdit }: Props) {
                 </button>
                 <button
                   className="flex items-center gap-2 w-full px-4 py-3 text-[14px] text-[var(--color-expense)] hover:bg-[var(--color-surface-sub)]"
-                  onClick={() => { setMenuOpen(false); setConfirming(true) }}
+                  onClick={() => { setError(''); setMenuOpen(false); setConfirming(true) }}
                 >
                   <Trash2 size={14} /> 삭제
                 </button>
@@ -102,19 +91,23 @@ export default function WishlistItemRow({ item, onEdit }: Props) {
         </div>
       </div>
 
+      {error && !confirming && <p role="alert" className="text-sm text-[var(--color-expense)]">{error}</p>}
       {confirming && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
           <div className="bg-[var(--color-surface)] rounded-2xl p-6 mx-4 max-w-sm w-full shadow-[0px_8px_24px_rgba(0,0,0,0.16)]">
             <p className="text-[16px] font-semibold text-[var(--color-text)] mb-2">항목을 삭제할까요?</p>
             <p className="text-sm text-[var(--color-text-sub)] mb-6">"{item.name}"이(가) 삭제됩니다.</p>
+            {error && <p role="alert" className="mb-2 text-sm text-[var(--color-expense)]">{error}</p>}
             <div className="flex gap-3">
               <button
                 className="flex-1 h-12 rounded-xl border border-[var(--color-border)] text-[var(--color-text)] text-[15px] font-medium"
-                onClick={() => setConfirming(false)}
+                disabled={saving}
+                onClick={() => { setError(''); setConfirming(false) }}
               >취소</button>
               <button
                 className="flex-1 h-12 rounded-xl bg-[var(--color-expense)] text-white text-[15px] font-semibold"
-                onClick={handleDelete}
+                disabled={saving}
+                onClick={() => save('DELETE', item.id)}
               >삭제</button>
             </div>
           </div>

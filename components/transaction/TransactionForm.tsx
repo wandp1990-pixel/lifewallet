@@ -11,7 +11,7 @@ import { useStore } from '@/lib/store'
 import CatIcon from '@/components/ui/CatIcon'
 import ConfirmDialog from '@/components/ui/ConfirmDialog'
 import { todayStr } from '@/lib/utils'
-import type { Transaction } from '@/lib/types'
+import type { Transaction, WishlistItem } from '@/lib/types'
 
 type TxType = 'expense' | 'income' | 'transfer' | 'loan_repayment'
 
@@ -29,8 +29,8 @@ interface FormState {
 }
 
 type Props =
-  | { mode: 'new'; initial?: Partial<Transaction>; transactionId?: never }
-  | { mode: 'edit'; initial: Transaction; transactionId: string }
+  | { mode: 'new'; initial?: Partial<Transaction>; transactionId?: never; wishlistItem?: WishlistItem }
+  | { mode: 'edit'; initial: Transaction; transactionId: string; wishlistItem?: never }
 
 const TYPE_LABELS: Record<TxType, string> = {
   expense: '지출',
@@ -93,25 +93,12 @@ function txToForm(tx: Partial<Transaction>): FormState {
   }
 }
 
-const DEFAULT_FORM: FormState = {
-  type: 'expense',
-  amount: '',
-  date: todayStr(),
-  assetId: '',
-  fromAssetId: '',
-  toAssetId: '',
-  fee: '',
-  categoryId: '',
-  content: '',
-  note: '',
-}
-
-export default function TransactionForm({ mode, initial, transactionId }: Props) {
+export default function TransactionForm({ mode, initial, transactionId, wishlistItem }: Props) {
   const ledgerRequest = useLedgerRequest()
   const router = useRouter()
-  const { categories, assets, refreshAssets } = useStore()
+  const { categories, assets, refreshAssets, updateWishlistItem } = useStore()
 
-  const [form, setForm] = useState<FormState>(initial ? txToForm(initial) : DEFAULT_FORM)
+  const [form, setForm] = useState<FormState>(() => txToForm(initial ?? {}))
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [suggestions, setSuggestions] = useState<string[]>([])
@@ -173,7 +160,10 @@ export default function TransactionForm({ mode, initial, transactionId }: Props)
     setSaving(true)
     setError('')
 
-    const payload = { ...fields, date: form.date, content: form.content, note: form.note }
+    const payload = {
+      ...fields, date: form.date, content: form.content, note: form.note,
+      wishlist_id: wishlistItem?.id,
+    }
 
     try {
       const res = mode === 'edit' && transactionId
@@ -195,6 +185,7 @@ export default function TransactionForm({ mode, initial, transactionId }: Props)
       }
 
       refreshAssets()
+      if (wishlistItem) updateWishlistItem({ ...wishlistItem, is_done: true })
       if (continueAfter) {
         setForm(f => ({ ...f, amount: '', content: '', note: '', fee: '' }))
       } else {
@@ -273,22 +264,25 @@ export default function TransactionForm({ mode, initial, transactionId }: Props)
           )}
         </div>
 
-        {/* 거래 타입 탭 */}
-        <div className="flex border-t border-[var(--color-border)]">
-          {TYPES.map(t => (
-            <button
-              key={t}
-              onClick={() => handleTypeChange(t)}
-              className={`flex-1 py-2.5 text-sm font-medium transition-colors border-b-2 ${
-                form.type === t
-                  ? 'border-[var(--color-primary)] text-[var(--color-primary)]'
-                  : 'border-transparent text-[var(--color-text-sub)] hover:text-[var(--color-text)]'
-              }`}
-            >
-              {TYPE_LABELS[t]}
-            </button>
-          ))}
-        </div>
+        {wishlistItem ? (
+          <p className="px-4 pb-3 text-sm text-[var(--color-text-sub)]">지출을 저장하면 위시리스트의 ‘{wishlistItem.name}’ 항목도 완료됩니다.</p>
+        ) : (
+          <div className="flex border-t border-[var(--color-border)]">
+            {TYPES.map(t => (
+              <button
+                key={t}
+                onClick={() => handleTypeChange(t)}
+                className={`flex-1 py-2.5 text-sm font-medium transition-colors border-b-2 ${
+                  form.type === t
+                    ? 'border-[var(--color-primary)] text-[var(--color-primary)]'
+                    : 'border-transparent text-[var(--color-text-sub)] hover:text-[var(--color-text)]'
+                }`}
+              >
+                {TYPE_LABELS[t]}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* 폼 본문 */}
@@ -476,13 +470,13 @@ export default function TransactionForm({ mode, initial, transactionId }: Props)
 
         {/* 에러 */}
         {error && (
-          <p className="text-sm text-[var(--color-expense)] font-medium">{error}</p>
+          <p role="alert" className="text-sm text-[var(--color-expense)] font-medium">{error}</p>
         )}
       </div>
 
       {/* 하단 버튼 */}
       <div className="fixed left-0 right-0 z-10 bg-[var(--color-surface)] border-t border-[var(--color-border)] px-4 py-3 flex gap-2 md:static md:mt-auto" style={{ bottom: 'var(--bottom-nav-total)' }}>
-        {mode === 'new' && (
+        {mode === 'new' && !wishlistItem && (
           <button
             type="button"
             onClick={() => submit(true)}
@@ -496,7 +490,7 @@ export default function TransactionForm({ mode, initial, transactionId }: Props)
           type="button"
           onClick={() => submit(false)}
           disabled={saving}
-          className={`${mode === 'new' ? 'flex-1' : 'w-full'} h-14 rounded-xl bg-[var(--color-primary)] text-white text-[15px] font-semibold hover:bg-[var(--color-primary-hover)] transition-colors disabled:opacity-50`}
+          className={`${mode === 'new' && !wishlistItem ? 'flex-1' : 'w-full'} h-14 rounded-xl bg-[var(--color-primary)] text-white text-[15px] font-semibold hover:bg-[var(--color-primary-hover)] transition-colors disabled:opacity-50`}
         >
           {saving ? '저장 중…' : '저장'}
         </button>

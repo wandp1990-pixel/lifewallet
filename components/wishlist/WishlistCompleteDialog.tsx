@@ -1,7 +1,7 @@
 'use client'
 
 import { useRouter } from 'next/navigation'
-import { useStore } from '@/lib/store'
+import { useWishlistMutation } from './useWishlistMutation'
 import { formatAmount } from '@/lib/utils'
 import type { WishlistItem } from '@/lib/types'
 
@@ -13,31 +13,15 @@ interface Props {
 
 export default function WishlistCompleteDialog({ item, onConfirmDone, onCancel }: Props) {
   const router = useRouter()
-  const { updateWishlistItem } = useStore()
+  const { save, saving, error } = useWishlistMutation()
 
-  async function handleCreateExpense() {
-    await fetch(`/api/wishlist/${item.id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ is_done: true }),
-    })
-    updateWishlistItem({ ...item, is_done: true })
-    const params = new URLSearchParams({
-      type: 'expense',
-      amount: String(item.price || ''),
-      content: item.name,
-    })
-    router.push(`/transaction/new?${params}`)
+  function handleCreateExpense() {
+    onCancel()
+    router.push(`/transaction/new?wishlist_id=${encodeURIComponent(item.id)}`)
   }
 
   async function handleDoneOnly() {
-    await fetch(`/api/wishlist/${item.id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ is_done: true }),
-    })
-    updateWishlistItem({ ...item, is_done: true })
-    onConfirmDone()
+    if (await save('PATCH', item.id, { is_done: true })) onConfirmDone()
   }
 
   return (
@@ -47,23 +31,27 @@ export default function WishlistCompleteDialog({ item, onConfirmDone, onCancel }
           {item.name}을(를) 구매하셨나요?
         </p>
         <p className="text-sm text-[var(--color-text-sub)] mb-6">
-          지출 거래로도 기록하면 가계부에 자동 반영돼요.
+          지출을 저장하면 이 항목도 함께 완료돼요.
           {item.price > 0 && <> ({formatAmount(item.price)}원)</>}
         </p>
+        {error && <p role="alert" className="mb-2 text-sm text-[var(--color-expense)]">{error}</p>}
         <div className="space-y-2">
           <button
+            disabled={saving}
             className="w-full h-12 rounded-xl bg-[var(--color-primary)] text-white text-[15px] font-semibold"
             onClick={handleCreateExpense}
           >
             지출 거래 만들기
           </button>
           <button
+            disabled={saving}
             className="w-full h-12 rounded-xl border border-[var(--color-border)] text-[var(--color-text)] text-[15px] font-medium"
             onClick={handleDoneOnly}
           >
             완료만 처리
           </button>
           <button
+            disabled={saving}
             className="w-full h-12 rounded-xl text-[var(--color-text-sub)] text-[15px]"
             onClick={onCancel}
           >

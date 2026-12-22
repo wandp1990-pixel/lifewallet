@@ -1,34 +1,35 @@
-import { ownerApi } from '@/lib/ledger-api'
+import { ownerApi, requestKey } from '@/lib/ledger-api'
 import { NextRequest, NextResponse } from 'next/server'
-import db from '@/lib/db'
+import { ledgerWrite } from '@/lib/ledger-service'
+import { fail } from '@/lib/ledger-errors'
+import { wishlistFields } from '../validation'
 
-async function handlePATCH(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+type Context = { params: Promise<{ id: string }> }
+
+export const PATCH = ownerApi(async (req: NextRequest, { params }: Context) => {
   const { id } = await params
-  const body = await req.json()
-
-  const existing = await db.execute({ sql: 'SELECT * FROM wishlist WHERE id = ?', args: [id] })
-  if (!existing.rows[0]) return NextResponse.json({ error: '해당 항목을 찾을 수 없습니다' }, { status: 404 })
-
-  await db.execute({
-    sql: `UPDATE wishlist SET type=COALESCE(?,type), name=COALESCE(?,name), price=COALESCE(?,price),
-          priority=COALESCE(?,priority), target_date=COALESCE(?,target_date),
-          is_done=COALESCE(?,is_done), memo=COALESCE(?,memo) WHERE id=?`,
-    args: [body.type ?? null, body.name ?? null, body.price ?? null, body.priority ?? null, body.target_date ?? null, body.is_done != null ? (body.is_done ? 1 : 0) : null, body.memo ?? null, id],
+  const fields = wishlistFields(await req.json().catch(() => null))
+  const result = await ledgerWrite('app.update_wishlist', requestKey(req), { id, fields }, async tx => {
+    const updated = await tx.execute({
+      sql: `UPDATE wishlist SET type=COALESCE(?,type), name=COALESCE(?,name), price=COALESCE(?,price),
+            priority=COALESCE(?,priority), target_date=COALESCE(?,target_date),
+            is_done=COALESCE(?,is_done), memo=COALESCE(?,memo) WHERE id=? RETURNING *`,
+      args: [fields.type ?? null, fields.name ?? null, fields.price ?? null, fields.priority ?? null,
+        fields.target_date ?? null, fields.is_done === undefined ? null : Number(fields.is_done), fields.memo ?? null, id],
+    })
+    const row = updated.rows[0]
+    if (!row) fail('NOT_FOUND', '해당 항목을 찾을 수 없습니다.')
+    return { item: { ...row, is_done: Boolean(row.is_done) } }
   })
+  return NextResponse.json(result.item)
+})
 
-  const updated = await db.execute({ sql: 'SELECT * FROM wishlist WHERE id = ?', args: [id] })
-  const r = updated.rows[0] as Record<string, unknown>
-  return NextResponse.json({ ...r, is_done: Boolean(r.is_done) })
-}
-
-async function handleDELETE(_: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+export const DELETE = ownerApi(async (req: NextRequest, { params }: Context) => {
   const { id } = await params
-  const existing = await db.execute({ sql: 'SELECT * FROM wishlist WHERE id = ?', args: [id] })
-  if (!existing.rows[0]) return NextResponse.json({ error: '해당 항목을 찾을 수 없습니다' }, { status: 404 })
-
-  await db.execute({ sql: 'DELETE FROM wishlist WHERE id = ?', args: [id] })
+  await ledgerWrite('app.delete_wishlist', requestKey(req), { id }, async tx => {
+    const deleted = await tx.execute({ sql: 'DELETE FROM wishlist WHERE id=?', args: [id] })
+    if (!deleted.rowsAffected) fail('NOT_FOUND', '해당 항목을 찾을 수 없습니다.')
+    return { ok: true }
+  })
   return NextResponse.json({ ok: true })
-}
-
-export const PATCH = ownerApi(handlePATCH)
-export const DELETE = ownerApi(handleDELETE)
+})

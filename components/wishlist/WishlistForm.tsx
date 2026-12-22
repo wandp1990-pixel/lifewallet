@@ -1,8 +1,7 @@
 'use client'
 
 import { useState, useEffect } from 'react'
-import { useStore } from '@/lib/store'
-import { generateId } from '@/lib/utils'
+import { useWishlistMutation } from './useWishlistMutation'
 import SlideUpSheet from '@/components/ui/SlideUpSheet'
 import type { WishlistItem } from '@/lib/types'
 
@@ -13,17 +12,17 @@ interface Props {
 }
 
 export default function WishlistForm({ open, onClose, editing }: Props) {
-  const { addWishlistItem, updateWishlistItem } = useStore()
+  const { save, saving, error, setError } = useWishlistMutation()
   const [name, setName] = useState('')
   const [type, setType] = useState<'wish' | 'event'>('wish')
   const [price, setPrice] = useState('')
   const [priority, setPriority] = useState<1 | 2 | 3>(2)
   const [targetDate, setTargetDate] = useState('')
   const [memo, setMemo] = useState('')
-  const [saving, setSaving] = useState(false)
 
   useEffect(() => {
     if (open) {
+      setError('')
       setName(editing?.name ?? '')
       setType(editing?.type ?? 'wish')
       setPrice(editing?.price ? String(editing.price) : '')
@@ -31,38 +30,27 @@ export default function WishlistForm({ open, onClose, editing }: Props) {
       setTargetDate(editing?.target_date ?? '')
       setMemo(editing?.memo ?? '')
     }
-  }, [open, editing])
+  }, [open, editing, setError])
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
-    if (!name.trim()) return
-    setSaving(true)
-    const item: WishlistItem = {
-      id: editing?.id ?? generateId('wsh'),
-      type,
-      name: name.trim(),
-      price: Number(price) || 0,
-      priority,
-      target_date: targetDate,
-      is_done: editing?.is_done ?? false,
-      memo: memo.trim(),
-      created_at: editing?.created_at ?? new Date().toISOString(),
+    if (!name.trim() || saving) return
+    if (price.trim() && !/^(?:\d+|\d{1,3}(?:,\d{3})+)$/.test(price.trim())) {
+      setError('가격은 0 이상의 정수로 입력해주세요.')
+      return
     }
-    const url = editing ? `/api/wishlist/${editing.id}` : '/api/wishlist'
-    const method = editing ? 'PATCH' : 'POST'
-    const res = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(item) })
-    const data = await res.json()
-    if (editing) updateWishlistItem(data)
-    else addWishlistItem(data)
-    setSaving(false)
-    onClose()
+    const ok = await save(editing ? 'PATCH' : 'POST', editing?.id, {
+      type, name: name.trim(), price: Number(price.replace(/,/g, '')),
+      priority, target_date: targetDate, memo: memo.trim(),
+    })
+    if (ok) onClose()
   }
 
   const inputCls = 'w-full border border-[var(--color-border)] rounded-xl px-4 py-3 text-[16px] text-[var(--color-text)] bg-[var(--color-surface)] focus:outline-none focus:border-[var(--color-primary)]'
   const labelCls = 'block text-sm font-medium text-[var(--color-text-sub)] mb-1'
 
   return (
-    <SlideUpSheet open={open} onClose={onClose} title={editing ? '항목 수정' : '항목 추가'}>
+    <SlideUpSheet open={open} onClose={() => { if (!saving) onClose() }} title={editing ? '항목 수정' : '항목 추가'}>
       <form onSubmit={handleSubmit} className="space-y-4">
         <div>
           <label className={labelCls}>이름 *</label>
@@ -85,7 +73,7 @@ export default function WishlistForm({ open, onClose, editing }: Props) {
         </div>
         <div>
           <label className={labelCls}>가격</label>
-          <input className={inputCls} type="text" inputMode="numeric" pattern="[0-9]*" value={price} onChange={e => setPrice(e.target.value)} placeholder="0" />
+          <input className={inputCls} type="text" inputMode="numeric" value={price} onChange={e => setPrice(e.target.value)} placeholder="0" />
         </div>
         <div>
           <label className={labelCls}>우선순위</label>
@@ -113,6 +101,7 @@ export default function WishlistForm({ open, onClose, editing }: Props) {
           <label className={labelCls}>메모</label>
           <input className={inputCls} value={memo} onChange={e => setMemo(e.target.value)} placeholder="선택 입력" />
         </div>
+        {error && <p role="alert" className="text-sm text-[var(--color-expense)]">{error}</p>}
         <button
           type="submit"
           disabled={saving || !name.trim()}

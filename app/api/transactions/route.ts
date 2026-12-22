@@ -43,6 +43,18 @@ async function handlePOST(req: NextRequest) {
   const body = await req.json()
   const requestKeyValue = requestKey(req)
   const result = await ledgerWrite('app.create_transaction', requestKeyValue, body, async tx => {
+    if (body.wishlist_id !== undefined) {
+      const { wishlist_id, ...fields } = body
+      if (typeof wishlist_id !== 'string' || !wishlist_id || fields.type !== 'expense' || fields.recurring_id !== undefined)
+        fail('INVALID_INPUT', '위시리스트 항목은 지출로만 기록할 수 있습니다.')
+      // Claim exactly one pending item. A rejected expense rolls back the completion too.
+      const completed = await tx.execute({
+        sql: 'UPDATE wishlist SET is_done=1 WHERE id=? AND is_done=0',
+        args: [wishlist_id],
+      })
+      if (!completed.rowsAffected) fail('INVALID_TARGET', '이미 완료됐거나 삭제된 항목입니다. 위시리스트를 확인해주세요.')
+      return saveTransaction(tx, requestKeyValue, fields)
+    }
     if (body.recurring_id === undefined) return saveTransaction(tx, requestKeyValue, body)
 
     // A template can be edited before saving. Mark the month of the actual entry atomically.

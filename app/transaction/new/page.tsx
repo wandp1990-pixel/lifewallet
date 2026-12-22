@@ -1,63 +1,58 @@
 'use client'
 
-import { useState, useEffect, Suspense } from 'react'
+import { Suspense } from 'react'
+import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
+import useSWR from 'swr'
 import TransactionForm from '@/components/transaction/TransactionForm'
-import { todayStr } from '@/lib/utils'
+import { fetcher } from '@/lib/fetcher'
+import { useStore } from '@/lib/store'
 import type { Transaction } from '@/lib/types'
 
 function NewTransactionContent() {
   const searchParams = useSearchParams()
   const copyId = searchParams.get('copy')
-  const queryType = searchParams.get('type')
-  const queryAmount = searchParams.get('amount')
-  const queryContent = searchParams.get('content')
+  const wishlistId = searchParams.get('wishlist_id')
+  const { wishlist, ready } = useStore()
+  const { data: source, error } = useSWR<Transaction>(
+    copyId && !wishlistId ? `/api/transactions/${encodeURIComponent(copyId)}` : null, fetcher
+  )
 
-  const [initial, setInitial] = useState<Partial<Transaction> | undefined>(undefined)
-  const [loading, setLoading] = useState(!!copyId)
-
-  useEffect(() => {
-    if (copyId) {
-      fetch(`/api/transactions/${copyId}`)
-        .then(r => r.ok ? r.json() : null)
-        .then((tx: Transaction | null) => {
-          if (tx) setInitial({ ...tx, id: undefined as unknown as string, date: todayStr() })
-        })
-        .finally(() => setLoading(false))
-      return
+  // Mount the form only once its initial values are known.
+  if (wishlistId) {
+    if (!ready) return <Loading />
+    const item = wishlist.find(w => w.id === wishlistId)
+    if (!item || item.is_done) {
+      return (
+        <div className="p-6 text-center">
+          <p>{item ? '이미 완료된 항목입니다.' : '항목을 불러올 수 없습니다.'}</p>
+          <Link className="text-[var(--color-primary)]" href="/wishlist">위시리스트로 돌아가기</Link>
+        </div>
+      )
     }
-
-    // 위시리스트 등 외부에서 쿼리 파람으로 폼 초기값을 주입하는 경우
-    if (queryType || queryAmount || queryContent) {
-      const partial: Partial<Transaction> = { date: todayStr() }
-      if (queryType === 'expense' || queryType === 'income' || queryType === 'transfer' || queryType === 'loan_repayment') {
-        partial.type = queryType
-      }
-      if (queryAmount) partial.amount = Number(queryAmount) || 0
-      if (queryContent) partial.content = queryContent
-      setInitial(partial)
-    }
-  }, [copyId, queryType, queryAmount, queryContent])
-
-  if (loading) {
-    return (
-      <div className="flex items-center justify-center py-16 text-[var(--color-text-sub)]">
-        <p className="text-sm">불러오는 중…</p>
-      </div>
-    )
+    return <TransactionForm key={item.id} mode="new" wishlistItem={item}
+      initial={{ type: 'expense', amount: item.price, content: item.name }} />
   }
 
-  return <TransactionForm mode="new" initial={initial} />
+  if (copyId) {
+    if (error) return <p role="alert" className="p-6 text-center">복사할 거래를 불러올 수 없습니다.</p>
+    if (!source) return <Loading />
+    return <TransactionForm key={copyId} mode="new" initial={{ ...source, date: undefined }} />
+  }
+
+  const type = searchParams.get('type')
+  const initial: Partial<Transaction> = {
+    amount: Number(searchParams.get('amount')) || 0,
+    content: searchParams.get('content') ?? '',
+  }
+  if (type === 'expense' || type === 'income' || type === 'transfer' || type === 'loan_repayment') initial.type = type
+  return <TransactionForm key={searchParams.toString()} mode="new" initial={initial} />
+}
+
+function Loading() {
+  return <div className="flex items-center justify-center py-16 text-[var(--color-text-sub)]">불러오는 중…</div>
 }
 
 export default function NewTransactionPage() {
-  return (
-    <Suspense fallback={
-      <div className="flex items-center justify-center py-16 text-[var(--color-text-sub)]">
-        <p className="text-sm">불러오는 중…</p>
-      </div>
-    }>
-      <NewTransactionContent />
-    </Suspense>
-  )
+  return <Suspense fallback={<Loading />}><NewTransactionContent /></Suspense>
 }
