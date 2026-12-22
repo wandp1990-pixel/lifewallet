@@ -5,6 +5,7 @@ import { useLedgerRequest } from '@/lib/use-ledger-request'
 import { useEffect, useState } from 'react'
 import { Trash2 } from 'lucide-react'
 import SlideUpSheet from '@/components/ui/SlideUpSheet'
+import ConfirmDialog from '@/components/ui/ConfirmDialog'
 import { getDebtBalance, isDebtAssetType } from '@/lib/finance'
 import { useStore } from '@/lib/store'
 import { formatAmount, formatBalance, todayStr } from '@/lib/utils'
@@ -132,9 +133,60 @@ interface Props {
   editing: Asset | null
 }
 
+// The list and the edit sheet must describe the same permanent deletion and retry it safely.
+export function useAssetDelete(onDeleted?: () => void) {
+  const request = useLedgerRequest()
+  const { deleteAsset } = useStore()
+  const [target, setTarget] = useState<Asset | null>(null)
+  const [deleting, setDeleting] = useState(false)
+  const [error, setError] = useState('')
+
+  async function confirmDelete() {
+    if (!target || deleting) return
+    setDeleting(true)
+    setError('')
+    try {
+      const res = await request(`/api/assets/${encodeURIComponent(target.id)}`, { method: 'DELETE' })
+      const data = await res.json()
+      if (!res.ok || data?.ok !== true || data.deleted_id !== target.id) {
+        setError(res.status < 500 && typeof data?.error === 'string' ? data.error : '삭제 결과를 확인하지 못했습니다. 다시 시도해주세요.')
+        return
+      }
+      deleteAsset(target.id)
+      setTarget(null)
+      onDeleted?.()
+    } catch {
+      setError('삭제 결과를 확인하지 못했습니다. 다시 시도해주세요.')
+    } finally {
+      setDeleting(false)
+    }
+  }
+
+  return {
+    requestDelete(asset: Asset) { setError(''); setTarget(asset) },
+    confirming: !!target,
+    deleteDialog: (
+      <ConfirmDialog
+        open={!!target}
+        title="자산을 삭제할까요?"
+        description={target && (
+          <>
+            &ldquo;{target.name}&rdquo;이 삭제됩니다. 기존 거래 내역은 유지되며 자산 연결은 해제됩니다. 연결된 반복 거래는 중지됩니다.
+            {error && <span role="alert" className="block mt-2 text-[var(--color-expense)]">{error}</span>}
+          </>
+        )}
+        loading={deleting}
+        confirmLabel="삭제"
+        onConfirm={confirmDelete}
+        onClose={() => setTarget(null)}
+      />
+    ),
+  }
+}
+
 export default function AssetForm({ open, onClose, editing }: Props) {
   const ledgerRequest = useLedgerRequest()
-  const { addAsset, updateAsset, deleteAsset: removeAsset, categories } = useStore()
+  const { addAsset, updateAsset, assets, categories } = useStore()
   const assetCategories = categories.filter(c => c.type === 'asset' && c.visible)
   const [form, setForm] = useState<FormState>(editing ? assetToForm(editing) : DEFAULT_FORM)
   // 열린 시점의 프리필 잔액 스냅샷. 제출 시 이 값과 같으면 balance를 전송하지 않는다 —
@@ -142,7 +194,8 @@ export default function AssetForm({ open, onClose, editing }: Props) {
   const [prefillBalance, setPrefillBalance] = useState<number>(editing ? parseNum(assetToForm(editing).balance) : 0)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
-  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
+  const { requestDelete, confirming, deleteDialog } = useAssetDelete(onClose)
+  const busy = saving || confirming
 
   // 폼은 페이지 마운트 시점이 아니라 "열린 시점"의 자산 값으로 시작해야 한다.
   // 닫혀 있는 동안 거래로 잔액이 바뀌어도 낡은 값이 남지 않도록 열릴 때마다 재동기화. → DESIGN.md LF7
@@ -164,6 +217,7 @@ export default function AssetForm({ open, onClose, editing }: Props) {
   }
 
   async function handleSubmit() {
+    if (busy) return
     if (!form.name.trim()) { setError('자산 이름을 입력해주세요'); return }
     if (form.balance === '-' || !Number.isSafeInteger(Number(form.balance.replace(/,/g, '')))) {
       setError('잔액을 원 단위 정수로 입력해 주세요.')
@@ -198,47 +252,31 @@ export default function AssetForm({ open, onClose, editing }: Props) {
     }
 
     try {
-      if (editing) {
-        const res = await ledgerRequest(`/api/assets/${editing.id}`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-        })
-        if (!res.ok) { const d = await res.json(); setError(d.error ?? '저장 실패'); return }
-        const updated: Asset = await res.json()
-        updateAsset(updated)
-      } else {
-        const res = await ledgerRequest('/api/assets', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-        })
-        if (!res.ok) { const d = await res.json(); setError(d.error ?? '저장 실패'); return }
-        const created: Asset = await res.json()
-        addAsset(created)
+      const res = await ledgerRequest(editing ? `/api/assets/${encodeURIComponent(editing.id)}` : '/api/assets', {
+        method: editing ? 'PATCH' : 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      })
+      const data = await res.json()
+      if (!res.ok || !data?.id || (editing && data.id !== editing.id)) {
+        setError(res.status < 500 && typeof data?.error === 'string' ? data.error : '저장 결과를 확인하지 못했습니다. 다시 시도해주세요.')
+        return
       }
+      if (editing) updateAsset(data)
+      else if (!assets.some(asset => asset.id === data.id)) addAsset(data)
       onClose()
     } catch {
-      setError('네트워크 오류가 발생했습니다')
+      setError('저장 결과를 확인하지 못했습니다. 다시 시도해주세요.')
     } finally {
       setSaving(false)
-    }
-  }
-
-  async function handleDelete() {
-    if (!editing) return
-    const res = await ledgerRequest(`/api/assets/${editing.id}`, { method: 'DELETE' })
-    if (res.ok) {
-      removeAsset(editing.id)
-      setShowDeleteConfirm(false)
-      onClose()
     }
   }
 
   const deleteBtn = editing ? (
     <button
       type="button"
-      onClick={() => setShowDeleteConfirm(true)}
+      disabled={busy}
+      onClick={() => requestDelete(editing)}
       className="inline-flex h-11 w-11 items-center justify-center rounded-xl hover:bg-[var(--color-surface-sub)] transition-colors"
       aria-label="삭제"
     >
@@ -248,37 +286,14 @@ export default function AssetForm({ open, onClose, editing }: Props) {
 
   return (
     <>
-    {showDeleteConfirm && editing && (
-      <div className="fixed inset-0 z-[200] flex items-center justify-center bg-[rgba(2,9,19,0.5)]">
-        <div className="tds-slide-up bg-[var(--color-surface)] rounded-2xl p-6 mx-4 max-w-sm w-full shadow-[0px_8px_24px_rgba(0,0,0,0.16)]">
-          <p className="text-[16px] font-semibold text-[var(--color-text)] mb-2">자산을 삭제할까요?</p>
-          <p className="text-sm text-[var(--color-text-sub)] mb-6">
-            &ldquo;{editing.name}&rdquo;은 목록에서 숨겨지고 연결된 거래는 그대로 유지됩니다.
-          </p>
-          <div className="flex gap-3">
-            <button
-              className="flex-1 h-12 rounded-xl border border-[var(--color-border)] text-[var(--color-text)] text-[15px] font-medium"
-              onClick={() => setShowDeleteConfirm(false)}
-            >
-              취소
-            </button>
-            <button
-              className="flex-1 h-12 rounded-xl bg-[var(--color-expense)] text-white text-[15px] font-semibold"
-              onClick={handleDelete}
-            >
-              삭제
-            </button>
-          </div>
-        </div>
-      </div>
-    )}
+    {deleteDialog}
     <SlideUpSheet
       open={open}
-      onClose={onClose}
+      onClose={() => { if (!busy) onClose() }}
       title={editing ? '자산 수정' : '자산 추가'}
       rightAction={deleteBtn}
     >
-      <div className="space-y-4 pb-4">
+      <div inert={busy} className="space-y-4 pb-4">
         {/* 자산 이름 */}
         <div>
           <label className="text-xs font-medium text-[var(--color-text-sub)] mb-1.5 block">자산 이름</label>
@@ -526,7 +541,7 @@ export default function AssetForm({ open, onClose, editing }: Props) {
           </div>
         )}
 
-        {error && <p className="text-sm text-[var(--color-expense)] font-medium">{error}</p>}
+        {error && <p role="alert" className="text-sm text-[var(--color-expense)] font-medium">{error}</p>}
 
         <button
           type="button"

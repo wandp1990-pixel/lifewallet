@@ -1,5 +1,6 @@
 'use client'
 
+import { useTransactionDelete } from '@/components/transaction/useTransactionDelete'
 import { useLedgerRequest } from '@/lib/use-ledger-request'
 
 import { useState, useEffect, useMemo } from 'react'
@@ -113,9 +114,12 @@ export default function AddTransactionSheet({ open, onClose, onSaved, onRecurrin
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState('')
   const [panel, setPanel] = useState<Panel>('amount')
-  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false)
-  const [deleting, setDeleting] = useState(false)
-  const [deleteError, setDeleteError] = useState('')
+  const { openDelete, dialogProps } = useTransactionDelete(() => {
+    refreshAssets()
+    onSaved?.()
+    onClose()
+  })
+  const busy = saving || dialogProps.open
   const [recurringList, setRecurringList] = useState<RecurringTransaction[]>([])
   const [selectedRecurringId, setSelectedRecurringId] = useState('')
 
@@ -189,9 +193,6 @@ export default function AddTransactionSheet({ open, onClose, onSaved, onRecurrin
     setPanel('amount')
     setSaving(false)
     setSaveError('')
-    setDeleteConfirmOpen(false)
-    setDeleting(false)
-    setDeleteError('')
   }, [open])
 
   useEffect(() => {
@@ -207,11 +208,11 @@ export default function AddTransactionSheet({ open, onClose, onSaved, onRecurrin
   useEffect(() => {
     if (!open) return
     const h = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !deleteConfirmOpen) onClose()
+      if (e.key === 'Escape' && !busy) onClose()
     }
     window.addEventListener('keydown', h)
     return () => window.removeEventListener('keydown', h)
-  }, [open, onClose, deleteConfirmOpen])
+  }, [open, onClose, busy])
 
   function resetCalc(initialDigits = '') {
     setDigits(initialDigits)
@@ -290,12 +291,13 @@ export default function AddTransactionSheet({ open, onClose, onSaved, onRecurrin
   }
 
   async function submit(continueAdding: boolean) {
-    if (!isValid || saving) return
+    if (!isValid || busy || (mode === 'edit' && (!transactionId || !initial))) return
     setSaving(true)
     setSaveError('')
 
     const fromTemplate = mode === 'new' && selectedRecurringId
     const payload = {
+      ...(mode === 'edit' ? { previous: initial } : {}),
       ...(fromTemplate ? { recurring_id: selectedRecurringId, month_start_day: getMonthStartDay() } : {}),
       ...fields,
       date,
@@ -337,29 +339,6 @@ export default function AddTransactionSheet({ open, onClose, onSaved, onRecurrin
     }
   }
 
-  async function confirmDelete() {
-    if (!transactionId) return
-    if (deleting) return
-    setDeleting(true)
-    setDeleteError('')
-
-    try {
-      const res = await ledgerRequest(`/api/transactions/${transactionId}`, { method: 'DELETE' })
-      if (!res.ok) {
-        setDeleteError('삭제에 실패했습니다. 잠시 후 다시 시도해 주세요.')
-        setDeleting(false)
-        return
-      }
-      setDeleteConfirmOpen(false)
-      refreshAssets()
-      onSaved?.()
-      onClose()
-    } catch {
-      setDeleteError('네트워크 오류가 발생했습니다.')
-      setDeleting(false)
-    }
-  }
-
   const toneColor =
     type === 'income' ? 'var(--color-income)' :
     type === 'expense' ? 'var(--color-expense)' :
@@ -394,11 +373,12 @@ export default function AddTransactionSheet({ open, onClose, onSaved, onRecurrin
           background: 'rgba(2,9,19,0.5)',
           animation: 'tds-fade-in 180ms ease-out both',
         }}
-        onClick={onClose}
+        onClick={busy ? undefined : onClose}
       />
 
       {/* Sheet */}
       <div
+        inert={busy}
         className="fixed inset-x-0 bottom-0 z-[60] flex touch-pan-y flex-col rounded-t-[18px] bg-[var(--color-surface)]"
         style={{
           height: '92%',
@@ -414,7 +394,7 @@ export default function AddTransactionSheet({ open, onClose, onSaved, onRecurrin
         {/* Header */}
         <div className="flex shrink-0 touch-none items-center justify-between px-4 py-2.5">
           <button
-            onClick={onClose}
+            onClick={busy ? undefined : onClose}
             className="text-[14px] text-[var(--color-text-sub)] min-w-[44px] text-left"
           >취소</button>
           <span className="text-[16px] font-semibold text-[var(--color-text)]">
@@ -430,10 +410,7 @@ export default function AddTransactionSheet({ open, onClose, onSaved, onRecurrin
             )}
             {mode === 'edit' && (
               <button
-                onClick={() => {
-                  setDeleteError('')
-                  setDeleteConfirmOpen(true)
-                }}
+                onClick={() => initial && openDelete(initial)}
                 className="text-[14px] text-[var(--color-expense)]"
               >삭제</button>
             )}
@@ -721,21 +698,7 @@ export default function AddTransactionSheet({ open, onClose, onSaved, onRecurrin
         )}
       </div>
 
-      <ConfirmDialog
-        open={deleteConfirmOpen}
-        title="거래를 삭제할까요?"
-        description={(
-          <>
-            <span className="block font-medium text-[var(--color-text)]">{content || '(내용 없음)'}</span>
-            <span className="mt-1 block">{date} · {formatAmount(amount)}원 거래가 삭제됩니다.</span>
-            {deleteError && <span className="mt-2 block font-medium text-[var(--color-expense)]">{deleteError}</span>}
-          </>
-        )}
-        confirmLabel="삭제"
-        loading={deleting}
-        onConfirm={confirmDelete}
-        onClose={() => setDeleteConfirmOpen(false)}
-      />
+      <ConfirmDialog {...dialogProps} />
     </>
   )
 }

@@ -10,34 +10,50 @@ interface Props {
 
 export default function EditTransactionPage({ params }: Props) {
   const { id } = use(params)
+  return <TransactionEditor key={id} id={id} />
+}
+
+function TransactionEditor({ id }: { id: string }) {
   const [transaction, setTransaction] = useState<Transaction | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [notFound, setNotFound] = useState(false)
+  const [error, setError] = useState('')
+  const [attempt, setAttempt] = useState(0)
 
   useEffect(() => {
-    fetch(`/api/transactions/${id}`)
-      .then(r => {
-        if (!r.ok) { setNotFound(true); return null }
-        return r.json()
-      })
-      .then((tx: Transaction | null) => {
-        if (tx) setTransaction(tx)
-      })
-      .finally(() => setLoading(false))
-  }, [id])
+    const controller = new AbortController()
+    async function load() {
+      try {
+        const res = await fetch(`/api/transactions/${encodeURIComponent(id)}`, {
+          signal: controller.signal, cache: 'no-store',
+        })
+        if (res.status === 401 || res.status === 403) {
+          window.location.assign('/login')
+          return
+        }
+        if (res.status === 404) {
+          setError('거래를 찾을 수 없습니다.')
+          return
+        }
+        if (!res.ok) throw new Error()
+        const tx = await res.json()
+        if (tx?.id !== id) throw new Error()
+        setTransaction(tx)
+      } catch {
+        if (!controller.signal.aborted) setError('거래를 불러오지 못했습니다.')
+      }
+    }
+    load()
+    return () => controller.abort()
+  }, [id, attempt])
 
-  if (loading) {
+  if (!transaction) {
     return (
-      <div className="flex items-center justify-center py-16 text-[var(--color-text-sub)]">
-        <p className="text-sm">불러오는 중…</p>
-      </div>
-    )
-  }
-
-  if (notFound || !transaction) {
-    return (
-      <div className="flex items-center justify-center py-16 text-[var(--color-text-sub)]">
-        <p className="text-sm">거래를 찾을 수 없습니다</p>
+      <div className="flex flex-col items-center gap-3 py-16 text-[var(--color-text-sub)]">
+        <p className="text-sm" role={error ? 'alert' : 'status'}>{error || '불러오는 중…'}</p>
+        {error && (
+          <button className="text-[var(--color-primary)]" onClick={() => { setError(''); setAttempt(n => n + 1) }}>
+            다시 시도
+          </button>
+        )}
       </div>
     )
   }

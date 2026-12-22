@@ -6,7 +6,8 @@ import { Plus, ChevronDown, ChevronUp, MoreHorizontal } from 'lucide-react'
 import { useStore } from '@/lib/store'
 import { getDebtBalance, getManagedBalances, isDebtAssetType } from '@/lib/finance'
 import { formatAmount, formatBalance } from '@/lib/utils'
-import AssetForm from '@/components/assets/AssetForm'
+import AssetForm, { useAssetDelete } from '@/components/assets/AssetForm'
+import { useLedgerRequest } from '@/lib/use-ledger-request'
 import { ASSET_GROUP_ORDER as GROUP_ORDER, ASSET_GROUP_LABELS as GROUP_LABELS } from '@/lib/assetGroups'
 import type { Asset, AssetGroupType } from '@/lib/types'
 
@@ -14,14 +15,15 @@ type MenuAction = 'edit' | 'toggle-included' | 'delete'
 
 export default function AssetsPage() {
   const router = useRouter()
-  const { assets, ready, updateAsset, deleteAsset } = useStore()
+  const { assets, ready, updateAsset } = useStore()
+  const ledgerRequest = useLedgerRequest()
   const [sheetOpen, setSheetOpen] = useState(false)
   const [editing, setEditing] = useState<Asset | null>(null)
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
   const [menuOpen, setMenuOpen] = useState<string | null>(null)
-  const [deleteTarget, setDeleteTarget] = useState<Asset | null>(null)
-  const [deleting, setDeleting] = useState(false)
-  const [deleteError, setDeleteError] = useState('')
+  const { requestDelete, confirming, deleteDialog } = useAssetDelete()
+  const [toggling, setToggling] = useState(false)
+  const [menuError, setMenuError] = useState('')
 
   const groups = useMemo(() => {
     const map = new Map<AssetGroupType, Asset[]>()
@@ -79,42 +81,33 @@ export default function AssetsPage() {
   }
 
   async function handleMenuAction(asset: Asset, action: MenuAction) {
-    setMenuOpen(null)
-    if (action === 'edit') {
-      openEdit(asset)
-    } else if (action === 'toggle-included') {
-      const res = await fetch(`/api/assets/${asset.id}`, {
+    if (toggling || confirming) return
+    if (action === 'edit') return openEdit(asset)
+    if (action === 'delete') {
+      setMenuOpen(null)
+      requestDelete(asset)
+      return
+    }
+
+    setToggling(true)
+    setMenuError('')
+    try {
+      const res = await ledgerRequest(`/api/assets/${encodeURIComponent(asset.id)}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ visible: !asset.visible }),
       })
-      if (res.ok) {
-        const updated = await res.json()
-        updateAsset(updated)
-      }
-    } else if (action === 'delete') {
-      setDeleteError('')
-      setDeleteTarget(asset)
-    }
-  }
-
-  async function confirmDelete() {
-    if (!deleteTarget || deleting) return
-    setDeleting(true)
-    setDeleteError('')
-    try {
-      const res = await fetch(`/api/assets/${deleteTarget.id}`, { method: 'DELETE' })
-      if (!res.ok) {
-        const data = await res.json().catch(() => null)
-        setDeleteError(data?.error ?? '자산 삭제에 실패했습니다. 다시 시도해주세요.')
+      const updated = await res.json()
+      if (!res.ok || updated?.id !== asset.id || updated.visible !== !asset.visible) {
+        setMenuError(res.status < 500 && typeof updated?.error === 'string' ? updated.error : '집계 변경 결과를 확인하지 못했습니다. 다시 시도해주세요.')
         return
       }
-      deleteAsset(deleteTarget.id)
-      setDeleteTarget(null)
+      updateAsset(updated)
+      setMenuOpen(null)
     } catch {
-      setDeleteError('자산 삭제에 실패했습니다. 연결을 확인하고 다시 시도해주세요.')
+      setMenuError('집계 변경 결과를 확인하지 못했습니다. 다시 시도해주세요.')
     } finally {
-      setDeleting(false)
+      setToggling(false)
     }
   }
 
@@ -128,7 +121,7 @@ export default function AssetsPage() {
 
   return (
     <>
-      <div className="flex flex-col">
+      <div inert={!!selectedMenuAsset || confirming || sheetOpen} className="flex flex-col">
         {/* 헤더 */}
         <div className="sticky top-0 z-10 bg-[var(--color-surface)] border-b border-[var(--color-border)] px-4 py-3 flex items-center justify-between">
           <h1 className="text-[17px] font-bold text-[var(--color-text)]">자산</h1>
@@ -288,7 +281,7 @@ export default function AssetsPage() {
                             </span>
                           </button>
                           <button
-                            onClick={(e) => { e.stopPropagation(); setMenuOpen(menuOpen === asset.id ? null : asset.id) }}
+                            onClick={(e) => { e.stopPropagation(); setMenuError(''); setMenuOpen(asset.id) }}
                             className="ml-2 inline-flex h-11 w-11 items-center justify-center rounded-xl hover:bg-[var(--color-border)] transition-colors"
                             aria-label="자산 메뉴"
                           >
@@ -319,11 +312,13 @@ export default function AssetsPage() {
             type="button"
             className="absolute inset-0"
             aria-label="메뉴 닫기"
+            disabled={toggling}
             onClick={() => setMenuOpen(null)}
           />
-          <div className="relative w-full max-w-sm overflow-hidden rounded-2xl bg-[var(--color-surface)] shadow-[0px_8px_24px_rgba(0,0,0,0.16)]">
+          <div inert={toggling} className="relative w-full max-w-sm overflow-hidden rounded-2xl bg-[var(--color-surface)] shadow-[0px_8px_24px_rgba(0,0,0,0.16)]">
             <div className="border-b border-[var(--color-border)] px-4 py-3">
               <p className="truncate text-sm font-semibold text-[var(--color-text)]">{selectedMenuAsset.name}</p>
+              {menuError && <p role="alert" className="mt-2 text-sm text-[var(--color-expense)]">{menuError}</p>}
             </div>
             <button
               onClick={() => handleMenuAction(selectedMenuAsset, 'edit')}
@@ -335,7 +330,7 @@ export default function AssetsPage() {
               onClick={() => handleMenuAction(selectedMenuAsset, 'toggle-included')}
               className="w-full px-4 py-3 text-left text-sm text-[var(--color-text)] hover:bg-[var(--color-surface-sub)] transition-colors"
             >
-              {selectedMenuAsset.visible ? '집계 제외' : '집계 포함'}
+              {toggling ? '변경 중…' : selectedMenuAsset.visible ? '집계 제외' : '집계 포함'}
             </button>
             <button
               onClick={() => handleMenuAction(selectedMenuAsset, 'delete')}
@@ -347,33 +342,7 @@ export default function AssetsPage() {
         </div>
       )}
 
-      {deleteTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
-          <div className="bg-[var(--color-surface)] rounded-2xl p-6 mx-4 max-w-sm w-full shadow-[0px_8px_24px_rgba(0,0,0,0.16)]">
-            <p className="text-[16px] font-semibold text-[var(--color-text)] mb-2">자산을 삭제할까요?</p>
-            <p className="text-sm text-[var(--color-text-sub)] mb-6">
-              &ldquo;{deleteTarget.name}&rdquo;이 삭제됩니다. 기존 거래 내역은 유지되며 자산 연결은 해제됩니다. 연결된 반복 거래는 중지됩니다.
-            </p>
-            {deleteError && <p role="alert" className="text-sm text-[var(--color-expense)] mb-4">{deleteError}</p>}
-            <div className="flex gap-3">
-              <button
-                className="flex-1 h-12 rounded-xl border border-[var(--color-border)] text-[var(--color-text)] text-[15px] font-medium"
-                disabled={deleting}
-                onClick={() => setDeleteTarget(null)}
-              >
-                취소
-              </button>
-              <button
-                className="flex-1 h-12 rounded-xl bg-[var(--color-expense)] text-white text-[15px] font-semibold"
-                disabled={deleting}
-                onClick={confirmDelete}
-              >
-                {deleting ? '삭제 중…' : '삭제'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {deleteDialog}
     </>
   )
 }

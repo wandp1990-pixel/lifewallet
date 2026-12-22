@@ -1,5 +1,6 @@
 'use client'
 
+import { useTransactionDelete } from '@/components/transaction/useTransactionDelete'
 import { useLedgerRequest } from '@/lib/use-ledger-request'
 
 import { useState, useEffect, useRef } from 'react'
@@ -103,9 +104,11 @@ export default function TransactionForm({ mode, initial, transactionId, wishlist
   const [error, setError] = useState('')
   const [suggestions, setSuggestions] = useState<string[]>([])
   const [showSuggestions, setShowSuggestions] = useState(false)
-  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false)
-  const [deleting, setDeleting] = useState(false)
-  const [deleteError, setDeleteError] = useState('')
+  const { openDelete, dialogProps } = useTransactionDelete(() => {
+    refreshAssets()
+    router.back()
+  })
+  const busy = saving || dialogProps.open
   const contentRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -153,7 +156,7 @@ export default function TransactionForm({ mode, initial, transactionId, wishlist
   })
 
   async function submit(continueAfter: boolean) {
-    if (saving || deleting) return
+    if (busy) return
     const errMsg = validateFormTransaction(fields, form.date, assets, categories, mode === 'edit' ? initial : undefined)
     if (errMsg) { setError(errMsg); return }
 
@@ -163,6 +166,7 @@ export default function TransactionForm({ mode, initial, transactionId, wishlist
     const payload = {
       ...fields, date: form.date, content: form.content, note: form.note,
       wishlist_id: wishlistItem?.id,
+      previous: mode === 'edit' ? initial : undefined,
     }
 
     try {
@@ -198,28 +202,6 @@ export default function TransactionForm({ mode, initial, transactionId, wishlist
     }
   }
 
-  async function confirmDelete() {
-    if (!transactionId) return
-    if (deleting) return
-    setDeleting(true)
-    setDeleteError('')
-
-    try {
-      const res = await ledgerRequest(`/api/transactions/${transactionId}`, { method: 'DELETE' })
-      if (!res.ok) {
-        setDeleteError('삭제에 실패했습니다. 잠시 후 다시 시도해 주세요.')
-        setDeleting(false)
-        return
-      }
-      setDeleteConfirmOpen(false)
-      refreshAssets()
-      router.back()
-    } catch {
-      setDeleteError('네트워크 오류가 발생했습니다.')
-      setDeleting(false)
-    }
-  }
-
   const fromAssets = withSelectedAssets(
     form.type === 'loan_repayment' ? repaymentFromAssets : selectableAssets,
     assets,
@@ -234,7 +216,7 @@ export default function TransactionForm({ mode, initial, transactionId, wishlist
   )
 
   return (
-    <div className="flex flex-col min-h-full">
+    <div inert={busy} className="flex flex-col min-h-full">
       {/* 헤더 */}
       <div className="sticky top-0 z-10 bg-[var(--color-surface)] border-b border-[var(--color-border)]">
         <div className="flex items-center justify-between px-4 py-3">
@@ -250,10 +232,7 @@ export default function TransactionForm({ mode, initial, transactionId, wishlist
           </h1>
           {mode === 'edit' ? (
             <button
-              onClick={() => {
-                setDeleteError('')
-                setDeleteConfirmOpen(true)
-              }}
+              onClick={() => openDelete(initial)}
               className="inline-flex h-11 w-11 items-center justify-center rounded-xl hover:bg-[var(--color-surface-sub)] transition-colors"
               aria-label="삭제"
             >
@@ -496,21 +475,7 @@ export default function TransactionForm({ mode, initial, transactionId, wishlist
         </button>
       </div>
 
-      <ConfirmDialog
-        open={deleteConfirmOpen}
-        title="거래를 삭제할까요?"
-        description={(
-          <>
-            <span className="block font-medium text-[var(--color-text)]">{form.content || '(내용 없음)'}</span>
-            <span className="mt-1 block">{form.date} · {form.amount || '0'}원 거래가 삭제됩니다.</span>
-            {deleteError && <span className="mt-2 block font-medium text-[var(--color-expense)]">{deleteError}</span>}
-          </>
-        )}
-        confirmLabel="삭제"
-        loading={deleting}
-        onConfirm={confirmDelete}
-        onClose={() => setDeleteConfirmOpen(false)}
-      />
+      <ConfirmDialog {...dialogProps} />
     </div>
   )
 }

@@ -1,6 +1,6 @@
 'use client'
 
-import { useLedgerRequest } from '@/lib/use-ledger-request'
+import { useTransactionDelete } from '@/components/transaction/useTransactionDelete'
 
 import { useState, useRef, useEffect } from 'react'
 import { useRouter } from 'next/navigation'
@@ -26,12 +26,9 @@ const TYPE_ICON: Record<string, string> = {
 }
 
 export default function TransactionItem({ tx, categories, assets, onDelete, onEdit }: Props) {
-  const ledgerRequest = useLedgerRequest()
   const router = useRouter()
   const [menuOpen, setMenuOpen] = useState(false)
-  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false)
-  const [deleting, setDeleting] = useState(false)
-  const [deleteError, setDeleteError] = useState('')
+  const { openDelete, dialogProps } = useTransactionDelete(onDelete)
   const menuRef = useRef<HTMLDivElement>(null)
 
   const category = categories.find(c => c.id === tx.category_id)
@@ -79,28 +76,7 @@ export default function TransactionItem({ tx, categories, assets, onDelete, onEd
   function requestDelete(e: React.MouseEvent) {
     e.stopPropagation()
     setMenuOpen(false)
-    setDeleteError('')
-    setDeleteConfirmOpen(true)
-  }
-
-  async function confirmDelete() {
-    if (deleting) return
-    setDeleting(true)
-    setDeleteError('')
-
-    try {
-      const res = await ledgerRequest(`/api/transactions/${tx.id}`, { method: 'DELETE' })
-      if (!res.ok) {
-        setDeleteError('삭제에 실패했습니다. 잠시 후 다시 시도해 주세요.')
-        setDeleting(false)
-        return
-      }
-      setDeleteConfirmOpen(false)
-      onDelete(tx.id)
-    } catch {
-      setDeleteError('네트워크 오류가 발생했습니다.')
-      setDeleting(false)
-    }
+    openDelete(tx)
   }
 
   return (
@@ -162,21 +138,7 @@ export default function TransactionItem({ tx, categories, assets, onDelete, onEd
         </div>
       </div>
 
-      <ConfirmDialog
-        open={deleteConfirmOpen}
-        title="거래를 삭제할까요?"
-        description={(
-          <>
-            <span className="block font-medium text-[var(--color-text)]">{tx.content || '(내용 없음)'}</span>
-            <span className="mt-1 block">{tx.date} · {formatAmount(tx.amount)}원 거래가 삭제됩니다.</span>
-            {deleteError && <span className="mt-2 block font-medium text-[var(--color-expense)]">{deleteError}</span>}
-          </>
-        )}
-        confirmLabel="삭제"
-        loading={deleting}
-        onConfirm={confirmDelete}
-        onClose={() => setDeleteConfirmOpen(false)}
-      />
+      <ConfirmDialog {...dialogProps} />
     </>
   )
 }
