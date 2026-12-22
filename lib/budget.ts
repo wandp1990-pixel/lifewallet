@@ -49,8 +49,37 @@ export function getBudgetSummary(
   }
 }
 
-export function isDirectBudget(budgets: Budget[], categoryId: string, year: number, month: number): boolean {
-  return budgets.some(b => b.year === year && b.month === month && b.category_id === categoryId)
+export interface BudgetDraft {
+  value: string
+  previous: number | null
+}
+
+export interface BudgetChange {
+  category_id: string
+  previous: number | null
+  amount: number | null
+}
+
+export function getBudgetChanges(drafts: ReadonlyMap<string, BudgetDraft>): BudgetChange[] {
+  const changes: BudgetChange[] = []
+  for (const [category_id, { value, previous }] of drafts) {
+    const text = value.trim()
+    if (text && !/^(?:\d+|\d{1,3}(?:,\d{3})+)$/.test(text))
+      throw new Error('예산을 0 이상의 정수로 입력해주세요.')
+    const amount = text ? Number(text.replace(/,/g, '')) : null
+    if (amount !== null && !Number.isSafeInteger(amount)) throw new Error('예산 금액이 너무 큽니다.')
+    if (amount !== previous) changes.push({ category_id, previous, amount })
+  }
+  return changes
+}
+
+export function applyBudgetChanges(budgets: Budget[], year: number, month: number, changes: BudgetChange[]) {
+  const ids = new Set(changes.map(change => change.category_id))
+  const next = budgets.filter(b => b.year !== year || b.month !== month || !ids.has(b.category_id))
+  for (const { category_id, amount } of changes) {
+    if (amount !== null) next.push({ year, month, category_id, amount })
+  }
+  return next
 }
 
 export function getBudgetPace(

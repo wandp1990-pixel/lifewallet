@@ -2,6 +2,7 @@
 
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
 import { getCurrentDisplayMonth, getMonthRange, getMonthStartDay } from './monthStart'
+import { applyBudgetChanges, type BudgetChange } from './budget'
 import type { Transaction, Category, Asset, Budget, SavingsGoal, WishlistItem, Memo } from './types'
 
 interface StoreState {
@@ -30,8 +31,7 @@ interface StoreActions {
   deleteCategory: (id: string) => void
   reorderCategories: (categories: Category[]) => void
 
-  setBudget: (b: Budget) => void
-  deleteBudget: (year: number, month: number, categoryId: string) => void
+  updateBudgets: (year: number, month: number, changes: BudgetChange[]) => void
 
   addSavingsGoal: (g: SavingsGoal) => void
   updateSavingsGoal: (g: SavingsGoal) => void
@@ -150,15 +150,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     deleteCategory: (id) => setState(s => ({ ...s, categories: s.categories.filter(x => x.id !== id) })),
     reorderCategories: (categories) => setState(s => ({ ...s, categories })),
 
-    setBudget: (b) => setState(s => ({
+    updateBudgets: (year, month, changes) => setState(s => ({
       ...s,
-      budgets: s.budgets.some(x => x.year === b.year && x.month === b.month && x.category_id === b.category_id)
-        ? s.budgets.map(x => x.year === b.year && x.month === b.month && x.category_id === b.category_id ? b : x)
-        : [...s.budgets, b],
-    })),
-    deleteBudget: (year, month, categoryId) => setState(s => ({
-      ...s,
-      budgets: s.budgets.filter(x => !(x.year === year && x.month === month && x.category_id === categoryId)),
+      budgets: applyBudgetChanges(s.budgets, year, month, changes),
     })),
 
     addSavingsGoal: (g) => setState(s => ({ ...s, savingsGoals: [...s.savingsGoals, g] })),

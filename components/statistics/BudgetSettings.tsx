@@ -4,9 +4,9 @@ import { useState, useEffect, useMemo } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { useStore } from '@/lib/store'
-import { getBudgetForMonth, isDirectBudget } from '@/lib/budget'
+import { getBudgetForMonth, getBudgetChanges, type BudgetDraft } from '@/lib/budget'
 import { getCurrentDisplayMonth, getMonthStartDay } from '@/lib/monthStart'
-import type { Budget } from '@/lib/types'
+import { useLedgerRequest } from '@/lib/use-ledger-request'
 import { formatAmount } from '@/lib/utils'
 import Link from 'next/link'
 import CatIcon from '@/components/ui/CatIcon'
@@ -14,7 +14,8 @@ import CatIcon from '@/components/ui/CatIcon'
 export default function BudgetSettings() {
   const router = useRouter()
   const searchParams = useSearchParams()
-  const { categories, budgets, setBudget, deleteBudget, ready } = useStore()
+  const { categories, budgets, updateBudgets, ready } = useStore()
+  const ledgerRequest = useLedgerRequest()
 
   const displayMonth = getCurrentDisplayMonth(getMonthStartDay())
   const initYear = Number(searchParams.get('year') || displayMonth.year)
@@ -22,15 +23,21 @@ export default function BudgetSettings() {
 
   const [year, setYear] = useState(initYear)
   const [month, setMonth] = useState(initMonth)
-  const [inputs, setInputs] = useState<Record<string, string>>({})
+  const [drafts, setDrafts] = useState<Record<string, Map<string, BudgetDraft>>>({})
+  const period = `${year}-${month}`
+  const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
   const [toast, setToast] = useState('')
 
   function prevMonth() {
+    setError('')
+    setToast('')
     if (month === 1) { setYear(y => y - 1); setMonth(12) }
     else setMonth(m => m - 1)
   }
   function nextMonth() {
+    setError('')
+    setToast('')
     if (month === 12) { setYear(y => y + 1); setMonth(1) }
     else setMonth(m => m + 1)
   }
@@ -40,61 +47,62 @@ export default function BudgetSettings() {
     [categories]
   )
 
-  // 월이 바뀌면 inputs 초기화
-  useEffect(() => {
-    if (!ready) return
-    const init: Record<string, string> = {}
-    for (const cat of expenseCategories) {
-      if (cat.budget_excluded) continue
-      if (isDirectBudget(budgets, cat.id, year, month)) {
-        const b = budgets.find(b => b.year === year && b.month === month && b.category_id === cat.id)
-        if (b) init[cat.id] = String(b.amount)
-      }
-    }
-    setInputs(init)
-  }, [year, month, ready, expenseCategories, budgets])
+  const direct = useMemo(() => new Map(budgets
+    .filter(b => b.year === year && b.month === month)
+    .map(b => [b.category_id, b.amount])), [budgets, year, month])
+  const earlier = useMemo(() => budgets.filter(b => b.year !== year || b.month !== month), [budgets, year, month])
 
-  function showToast(msg: string) {
-    setToast(msg)
-    setTimeout(() => setToast(''), 2500)
+  useEffect(() => {
+    if (!toast) return
+    const timer = setTimeout(() => setToast(''), 2500)
+    return () => clearTimeout(timer)
+  }, [toast])
+
+  function editAmount(id: string, value: string) {
+    setError('')
+    setToast('')
+    setDrafts(prev => {
+      const entries = new Map(prev[period])
+      const draft = entries.get(id)
+      const previous = draft ? draft.previous : direct.get(id) ?? null
+      entries.set(id, { value, previous })
+      return { ...prev, [period]: entries }
+    })
   }
 
   async function handleSave() {
+    if (saving) return
+    setError('')
+    setToast('')
+    let changes
+    try {
+      changes = getBudgetChanges(drafts[period] ?? new Map())
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '예산 금액을 확인해주세요.')
+      return
+    }
+    if (!changes.length) {
+      setToast('변경된 예산이 없습니다')
+      return
+    }
+
     setSaving(true)
     try {
-      const toSave = Object.entries(inputs).filter(([, v]) => v.trim() !== '')
-      const toDelete = expenseCategories
-        .filter(cat => !cat.budget_excluded && isDirectBudget(budgets, cat.id, year, month) && (inputs[cat.id] ?? '').trim() === '')
-        .map(cat => cat.id)
-
-      await Promise.all(
-        [
-          ...toSave.map(async ([categoryId, v]) => {
-            const amount = Number(v.replace(/,/g, ''))
-            if (isNaN(amount) || amount < 0) throw new Error('invalid budget amount')
-            const res = await fetch('/api/budget', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ year, month, category_id: categoryId, amount }),
-            })
-            if (!res.ok) throw new Error('save failed')
-            const b: Budget = await res.json()
-            setBudget(b)
-          }),
-          ...toDelete.map(async (categoryId) => {
-            const res = await fetch('/api/budget', {
-              method: 'DELETE',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ year, month, category_id: categoryId }),
-            })
-            if (!res.ok) throw new Error('delete failed')
-            deleteBudget(year, month, categoryId)
-          }),
-        ]
-      )
-      showToast('예산을 저장했습니다')
+      const res = await ledgerRequest('/api/budget', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ year, month, changes }),
+      })
+      const result = await res.json()
+      if (!res.ok || !result.ok) {
+        setError(res.status >= 500 ? '저장 결과를 확인하지 못했습니다. 다시 저장해주세요.' : result.error || '예산을 저장하지 못했습니다.')
+        return
+      }
+      updateBudgets(year, month, changes)
+      setDrafts(prev => ({ ...prev, [period]: new Map() }))
+      setToast('예산을 저장했습니다')
     } catch {
-      showToast('저장에 실패했습니다')
+      setError('저장 결과를 확인하지 못했습니다. 입력을 유지한 채 다시 저장해주세요.')
     } finally {
       setSaving(false)
     }
@@ -127,29 +135,33 @@ export default function BudgetSettings() {
           <h1 className="text-[16px] font-semibold text-[var(--color-text)] flex-1">예산 설정</h1>
         </div>
         <div className="flex items-center justify-center gap-4 pb-3">
-          <button onClick={prevMonth} className="inline-flex h-11 w-11 items-center justify-center rounded-xl text-[var(--color-text-sub)] hover:bg-[var(--color-surface-sub)]" aria-label="이전 달">
+          <button disabled={saving || (year === 2000 && month === 1)} onClick={prevMonth} className="inline-flex h-11 w-11 items-center justify-center rounded-xl text-[var(--color-text-sub)] hover:bg-[var(--color-surface-sub)]" aria-label="이전 달">
             <ChevronLeft size={18} />
           </button>
           <span className="text-[15px] font-semibold text-[var(--color-text)]">{year}년 {month}월</span>
-          <button onClick={nextMonth} className="inline-flex h-11 w-11 items-center justify-center rounded-xl text-[var(--color-text-sub)] hover:bg-[var(--color-surface-sub)]" aria-label="다음 달">
+          <button disabled={saving || (year === 2100 && month === 12)} onClick={nextMonth} className="inline-flex h-11 w-11 items-center justify-center rounded-xl text-[var(--color-text-sub)] hover:bg-[var(--color-surface-sub)]" aria-label="다음 달">
             <ChevronRight size={18} />
           </button>
         </div>
       </div>
 
       <div className="max-w-2xl mx-auto px-4 pt-4 pb-36">
+        <p className="mb-3 text-[13px] text-[var(--color-text-sub)]">
+          비워 두면 이전 예산을 이어 쓰고, 0을 입력하면 이번 달부터 예산을 0원으로 설정합니다.
+        </p>
         <div className="bg-[var(--color-surface)] border border-[var(--color-border)] rounded-2xl shadow-[0px_2px_8px_rgba(0,0,0,0.08)] divide-y divide-[var(--color-border)]">
           {expenseCategories.map(cat => {
-            const fallback = getBudgetForMonth(budgets, cat.id, year, month)
-            const isDirect = isDirectBudget(budgets, cat.id, year, month)
-            const inputVal = inputs[cat.id] ?? ''
+            const inputVal = drafts[period]?.get(cat.id)?.value ?? direct.get(cat.id)?.toString() ?? ''
+            const fallback = !cat.budget_excluded && !inputVal.trim()
+              ? getBudgetForMonth(earlier, cat.id, year, month)
+              : 0
 
             return (
               <div key={cat.id} className="flex items-center gap-3 px-4 py-3">
                 <CatIcon icon={cat.icon || 'box'} id={cat.id} size={28} />
                 <div className="flex-1 min-w-0">
                   <div className="text-[14px] text-[var(--color-text)]">{cat.name}</div>
-                  {!isDirect && fallback > 0 && (
+                  {fallback > 0 && (
                     <div className="text-[11px] text-[var(--color-text-placeholder)] mt-0.5">
                       이전 달 기준 {formatAmount(fallback)}원
                     </div>
@@ -164,10 +176,11 @@ export default function BudgetSettings() {
                     <input
                       type="text"
                       inputMode="numeric"
-                      pattern="[0-9]*"
+                      aria-label={`${cat.name} 예산`}
+                      disabled={saving}
                       value={inputVal}
                       placeholder={fallback > 0 ? formatAmount(fallback) : '0'}
-                      onChange={e => setInputs(prev => ({ ...prev, [cat.id]: e.target.value }))}
+                      onChange={e => editAmount(cat.id, e.target.value)}
                       className="w-32 text-right text-[16px] font-semibold text-[var(--color-text)] bg-[rgba(0,23,51,0.02)] border border-[rgba(2,32,71,0.05)] rounded-xl px-3 py-2 tabular-nums focus:outline-none focus:border-[var(--color-primary)]"
                     />
                     <span className="text-[13px] text-[var(--color-text-sub)]">원</span>
@@ -190,6 +203,7 @@ export default function BudgetSettings() {
 
       {/* 저장 버튼 */}
       <div className="fixed left-0 right-0 px-4 pt-3 pb-4 bg-[var(--color-surface)] border-t border-[var(--color-border)]" style={{ bottom: 'var(--bottom-nav-total)' }}>
+        {error && <p role="alert" className="mb-2 text-center text-sm text-[var(--color-expense)]">{error}</p>}
         <button
           onClick={handleSave}
           disabled={saving}
@@ -201,7 +215,7 @@ export default function BudgetSettings() {
 
       {/* 토스트 */}
       {toast && (
-        <div className="fixed left-1/2 -translate-x-1/2 bg-[var(--color-text)] text-[var(--color-surface)] text-[14px] font-medium px-4 py-3 rounded-xl shadow-e3 z-50 whitespace-nowrap" style={{ bottom: 'calc(var(--bottom-nav-total) + 80px)' }}>
+        <div role="status" className="fixed left-1/2 -translate-x-1/2 bg-[var(--color-text)] text-[var(--color-surface)] text-[14px] font-medium px-4 py-3 rounded-xl shadow-e3 z-50 whitespace-nowrap" style={{ bottom: 'calc(var(--bottom-nav-total) + 80px)' }}>
           {toast}
         </div>
       )}
