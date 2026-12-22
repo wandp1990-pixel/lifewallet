@@ -5,9 +5,10 @@ import { useLedgerRequest } from '@/lib/use-ledger-request'
 import { useState, useEffect, useMemo } from 'react'
 import type { ReactNode } from 'react'
 import { Repeat, ChevronDown, ChevronRight } from 'lucide-react'
-import { isDebtAssetType, validateTransactionInput } from '@/lib/finance'
+import { transactionFields, validateFormTransaction } from '@/components/transaction/transactionFields'
+import { isDebtAssetType } from '@/lib/finance'
 import { useStore } from '@/lib/store'
-import { formatAmount, todayStr } from '@/lib/utils'
+import { formatRecurringSchedule, formatAmount, todayStr } from '@/lib/utils'
 import { getMonthStartDay } from '@/lib/monthStart'
 import { groupAssets } from '@/lib/assetGroups'
 import type { Asset, RecurringTransaction, Transaction } from '@/lib/types'
@@ -130,7 +131,6 @@ export default function AddTransactionSheet({ open, onClose, onSaved, onRecurrin
     return Math.max(0, Math.round(val))
   }, [digits, acc, op])
 
-  const fee = parseInput(feeStr)
   const selectableAssets = assets
   const loanAssets = selectableAssets.filter(a => a.group_type === 'loan')
   const repaymentFromAssets = selectableAssets.filter(a => !isDebtAssetType(a.group_type))
@@ -143,15 +143,16 @@ export default function AddTransactionSheet({ open, onClose, onSaved, onRecurrin
   const showCategory = type === 'expense' || type === 'income'
   const showFromTo = type === 'transfer' || type === 'loan_repayment'
 
-  const isValid = validateTransactionInput({
+  const fields = transactionFields({
     type,
     amount,
-    category_id: showCategory ? catId : '',
-    asset_id: showCategory ? assetId : '',
-    from_asset_id: showFromTo ? fromAssetId : '',
-    to_asset_id: showFromTo ? toAssetId : '',
-    fee: type === 'loan_repayment' ? fee : 0,
-  }, assets, categories, showCategory ? [catId] : []) === null
+    category_id: catId,
+    asset_id: assetId,
+    from_asset_id: fromAssetId,
+    to_asset_id: toAssetId,
+    fee: parseInput(feeStr),
+  })
+  const isValid = validateFormTransaction(fields, date, assets, categories, mode === 'edit' ? initial : undefined) === null
 
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => {
@@ -219,7 +220,9 @@ export default function AddTransactionSheet({ open, onClose, onSaved, onRecurrin
   }
 
   function handleType(t: TxType) {
-    if (t !== type) setSelectedRecurringId('')
+    if (t === type) return
+    setSelectedRecurringId('')
+    setFeeStr('')
     setType(t)
     setCatId('')
     if (t === 'loan_repayment') {
@@ -227,7 +230,6 @@ export default function AddTransactionSheet({ open, onClose, onSaved, onRecurrin
       setFromAssetId(repaymentFromAssets[0]?.id ?? '')
     } else if (t === 'transfer') {
       setToAssetId(selectableAssets.find(a => a.id !== fromAssetId)?.id ?? '')
-      setFeeStr('')
     }
     setPanel('amount')
   }
@@ -295,16 +297,10 @@ export default function AddTransactionSheet({ open, onClose, onSaved, onRecurrin
     const fromTemplate = mode === 'new' && selectedRecurringId
     const payload = {
       ...(fromTemplate ? { recurring_id: selectedRecurringId, month_start_day: getMonthStartDay() } : {}),
-      type,
-      amount,
+      ...fields,
       date,
-      category_id: showCategory ? catId : '',
-      asset_id: showCategory ? assetId : '',
-      from_asset_id: showFromTo ? fromAssetId : '',
-      to_asset_id: showFromTo ? toAssetId : '',
       content,
       note,
-      fee: type === 'loan_repayment' ? fee : 0,
     }
 
     try {
@@ -322,6 +318,7 @@ export default function AddTransactionSheet({ open, onClose, onSaved, onRecurrin
         onSaved?.()
         if (continueAdding) {
           resetCalc('')
+          setFeeStr('')
           setContent('')
           setNote('')
           setSelectedRecurringId('')
@@ -490,7 +487,7 @@ export default function AddTransactionSheet({ open, onClose, onSaved, onRecurrin
                   >
                     <span className="block truncate text-[13px] font-semibold text-[var(--color-text)]">{r.content}</span>
                     <span className="mt-0.5 block text-[11px] text-[var(--color-text-sub)]">
-                      매월 {r.day_of_month}일 · {formatAmount(r.amount)}원
+                      {formatRecurringSchedule(r)}
                     </span>
                   </button>
                 ))}
@@ -549,13 +546,13 @@ export default function AddTransactionSheet({ open, onClose, onSaved, onRecurrin
               </>
             )}
 
-            {/* 이자 (대출상환) */}
-            {type === 'loan_repayment' && (
+            {showFromTo && (
               <div className="flex items-center gap-3 py-3">
-                <span className="w-[68px] shrink-0 text-[13px] font-medium text-[var(--color-text-sub)]">이자 (선택)</span>
+                <span className="w-[68px] shrink-0 text-[13px] font-medium text-[var(--color-text-sub)]">{type === 'loan_repayment' ? '이자' : '수수료'} (선택)</span>
                 <input
                   type="text"
                   inputMode="numeric"
+                  aria-label={type === 'loan_repayment' ? '이자' : '수수료'}
                   value={feeStr}
                   onChange={e => setFeeStr(fmtInput(e.target.value))}
                   onFocus={() => setPanel(null)}

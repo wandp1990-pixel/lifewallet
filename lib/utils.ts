@@ -1,5 +1,19 @@
+import type { RecurringTransaction } from './types'
+
 export function formatAmount(amount: number): string {
   return new Intl.NumberFormat('ko-KR').format(Math.abs(amount))
+}
+
+export function formatRecurringSchedule(
+  entry: Pick<RecurringTransaction, 'day_of_month' | 'amount' | 'type' | 'fee'>,
+  includeAmount = true,
+): string {
+  const parts = [`매월 ${entry.day_of_month}일`]
+  if (includeAmount) parts.push(`${formatAmount(entry.amount)}원`)
+  if (entry.fee > 0 && (entry.type === 'transfer' || entry.type === 'loan_repayment')) {
+    parts.push(`${entry.type === 'transfer' ? '수수료' : '이자'} ${formatAmount(entry.fee)}원`)
+  }
+  return parts.join(' · ')
 }
 
 export function formatDate(date: string): string {

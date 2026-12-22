@@ -6,7 +6,7 @@ import { ChevronLeft, ChevronRight, ArrowUpDown, Repeat, Search, Plus } from 'lu
 import { useStore } from '@/lib/store'
 import { getExpenseAmount, getOutflowAmount, isLoanReceivedTransaction } from '@/lib/finance'
 import type { Transaction, RecurringTransaction, Memo } from '@/lib/types'
-import { formatAmount, todayStr } from '@/lib/utils'
+import { formatRecurringSchedule, formatAmount, todayStr } from '@/lib/utils'
 import { getDateInDisplayMonth, getCurrentDisplayMonth, getMonthStartDay, getMonthRange } from '@/lib/monthStart'
 import { fetcher } from '@/lib/fetcher'
 import ListTab from '@/components/ledger/ListTab'
@@ -207,6 +207,7 @@ export default function LedgerPage() {
   const isFiltering = !!(search.trim() || assetFilter || categoryFilter || filter !== 'all')
 
   function handleDelete(id: string) {
+    refreshAssets()
     mutateTx((data) => data?.filter(t => t.id !== id) ?? [], { revalidate: false })
   }
 
@@ -435,7 +436,7 @@ export default function LedgerPage() {
               <div>
                 <p className="text-[13px] font-medium text-[var(--color-text)]">{r.content}</p>
                 <p className="text-[11px] text-[var(--color-text-sub)]">
-                  매월 {r.day_of_month}일 · {formatAmount(r.amount)}원{r.type === 'loan_repayment' && r.fee > 0 ? ` · 이자 ${formatAmount(r.fee)}원` : ''}
+                  {formatRecurringSchedule(r)}
                 </p>
               </div>
               <button

@@ -5,7 +5,8 @@ import { useLedgerRequest } from '@/lib/use-ledger-request'
 import { useState, useEffect, useRef } from 'react'
 import { useRouter } from 'next/navigation'
 import { ChevronLeft, Trash2 } from 'lucide-react'
-import { isDebtAssetType, validateTransactionInput } from '@/lib/finance'
+import { transactionFields, validateFormTransaction } from '@/components/transaction/transactionFields'
+import { isDebtAssetType } from '@/lib/finance'
 import { useStore } from '@/lib/store'
 import CatIcon from '@/components/ui/CatIcon'
 import ConfirmDialog from '@/components/ui/ConfirmDialog'
@@ -27,11 +28,9 @@ interface FormState {
   note: string
 }
 
-interface Props {
-  mode: 'new' | 'edit'
-  initial?: Partial<Transaction>
-  transactionId?: string
-}
+type Props =
+  | { mode: 'new'; initial?: Partial<Transaction>; transactionId?: never }
+  | { mode: 'edit'; initial: Transaction; transactionId: string }
 
 const TYPE_LABELS: Record<TxType, string> = {
   expense: '지출',
@@ -110,7 +109,7 @@ const DEFAULT_FORM: FormState = {
 export default function TransactionForm({ mode, initial, transactionId }: Props) {
   const ledgerRequest = useLedgerRequest()
   const router = useRouter()
-  const { categories, assets } = useStore()
+  const { categories, assets, refreshAssets } = useStore()
 
   const [form, setForm] = useState<FormState>(initial ? txToForm(initial) : DEFAULT_FORM)
   const [saving, setSaving] = useState(false)
@@ -144,7 +143,6 @@ export default function TransactionForm({ mode, initial, transactionId }: Props)
   )
   const showSingleAsset = form.type === 'income' || form.type === 'expense'
   const showFromTo = form.type === 'transfer' || form.type === 'loan_repayment'
-  const showFee = form.type === 'transfer' || form.type === 'loan_repayment'
   const showCategory = form.type === 'income' || form.type === 'expense'
 
   function set<K extends keyof FormState>(key: K, value: FormState[K]) {
@@ -152,41 +150,30 @@ export default function TransactionForm({ mode, initial, transactionId }: Props)
   }
 
   function handleTypeChange(type: TxType) {
-    setForm(f => ({ ...f, type, categoryId: '' }))
+    if (type === form.type) return
+    setForm(f => ({ ...f, type, categoryId: '', fee: '' }))
     setError('')
   }
 
-  function validate(): string {
-    return validateTransactionInput({
-      type: form.type,
-      amount: parseNum(form.amount),
-      category_id: form.categoryId,
-      asset_id: form.assetId,
-      from_asset_id: form.fromAssetId,
-      to_asset_id: form.toAssetId,
-      fee: parseNum(form.fee),
-    }, assets, categories, form.type === 'income' || form.type === 'expense' ? [form.categoryId] : []) ?? ''
-  }
+  const fields = transactionFields({
+    type: form.type,
+    amount: parseNum(form.amount),
+    category_id: form.categoryId,
+    asset_id: form.assetId,
+    from_asset_id: form.fromAssetId,
+    to_asset_id: form.toAssetId,
+    fee: parseNum(form.fee),
+  })
 
   async function submit(continueAfter: boolean) {
-    const errMsg = validate()
+    if (saving || deleting) return
+    const errMsg = validateFormTransaction(fields, form.date, assets, categories, mode === 'edit' ? initial : undefined)
     if (errMsg) { setError(errMsg); return }
 
     setSaving(true)
     setError('')
 
-    const payload = {
-      type: form.type,
-      amount: parseNum(form.amount),
-      date: form.date,
-      category_id: form.categoryId,
-      asset_id: form.assetId,
-      content: form.content,
-      note: form.note,
-      from_asset_id: form.fromAssetId,
-      to_asset_id: form.toAssetId,
-      fee: parseNum(form.fee),
-    }
+    const payload = { ...fields, date: form.date, content: form.content, note: form.note }
 
     try {
       const res = mode === 'edit' && transactionId
@@ -207,6 +194,7 @@ export default function TransactionForm({ mode, initial, transactionId }: Props)
         return
       }
 
+      refreshAssets()
       if (continueAfter) {
         setForm(f => ({ ...f, amount: '', content: '', note: '', fee: '' }))
       } else {
@@ -233,6 +221,7 @@ export default function TransactionForm({ mode, initial, transactionId }: Props)
         return
       }
       setDeleteConfirmOpen(false)
+      refreshAssets()
       router.back()
     } catch {
       setDeleteError('네트워크 오류가 발생했습니다.')
@@ -393,7 +382,7 @@ export default function TransactionForm({ mode, initial, transactionId }: Props)
         )}
 
         {/* 수수료/이자 */}
-        {showFee && (
+        {showFromTo && (
           <div>
             <label className="text-xs font-medium text-[var(--color-text-sub)] mb-1.5 block">
               {form.type === 'loan_repayment' ? '이자 금액 (선택)' : '수수료 (선택)'}
@@ -402,6 +391,7 @@ export default function TransactionForm({ mode, initial, transactionId }: Props)
               <input
                 type="text"
                 inputMode="numeric"
+                aria-label={form.type === 'loan_repayment' ? '이자' : '수수료'}
                 value={form.fee}
                 onChange={e => set('fee', fmtInput(e.target.value))}
                 placeholder="0"

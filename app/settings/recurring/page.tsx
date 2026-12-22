@@ -5,8 +5,9 @@ import { Plus, Repeat } from 'lucide-react'
 import SlideUpSheet from '@/components/ui/SlideUpSheet'
 import ActionMenu from '@/components/ui/ActionMenu'
 import { useStore } from '@/lib/store'
+import { transactionFields } from '@/components/transaction/transactionFields'
 import { isDebtAssetType, validateTransactionInput } from '@/lib/finance'
-import { formatAmount } from '@/lib/utils'
+import { formatRecurringSchedule, formatAmount } from '@/lib/utils'
 import type { RecurringTransaction, TransactionType } from '@/lib/types'
 
 const TYPE_LABELS: Record<string, string> = {
@@ -141,8 +142,6 @@ export default function RecurringPage() {
   }
 
   async function handleSave() {
-    const amount = parseAmount(form.amountStr)
-    const fee = parseAmount(form.feeStr)
     if (!isValid || saving) return
 
     setSaving(true)
@@ -151,7 +150,7 @@ export default function RecurringPage() {
       const res = await fetch(editing ? `/api/recurring/${editing.id}` : '/api/recurring', {
         method: editing ? 'PATCH' : 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...form, amount, fee }),
+        body: JSON.stringify({ ...fields, content: form.content, note: form.note, day_of_month: form.day_of_month }),
       })
       const result = await res.json()
       if (!res.ok) {
@@ -182,15 +181,12 @@ export default function RecurringPage() {
     ? loanAssets.filter(a => a.id !== form.from_asset_id)
     : selectableAssets.filter(a => a.id !== form.from_asset_id)
 
-  const validationError = validateTransactionInput({
-    type: form.type,
+  const fields = transactionFields({
+    ...form,
     amount: parseAmount(form.amountStr),
-    category_id: needsAsset ? form.category_id : '',
-    asset_id: needsAsset ? form.asset_id : '',
-    from_asset_id: needsFromTo ? form.from_asset_id : '',
-    to_asset_id: needsFromTo ? form.to_asset_id : '',
-    fee: form.type === 'loan_repayment' ? parseAmount(form.feeStr) : 0,
-  }, assets, categories, needsAsset ? [form.category_id] : [])
+    fee: parseAmount(form.feeStr),
+  })
+  const validationError = validateTransactionInput(fields, assets, categories, needsAsset ? [form.category_id] : [])
   const validDay = form.day_of_month !== '' && form.day_of_month >= 1 && form.day_of_month <= 31
   const isValid = validDay && form.content.trim() !== '' && validationError === null
 
@@ -234,7 +230,7 @@ export default function RecurringPage() {
                       <span className="text-[14px] font-medium text-[var(--color-text)] truncate">{r.content}</span>
                     </div>
                     <p className="text-[12px] text-[var(--color-text-sub)]">
-                      매월 {r.day_of_month}일{r.type === 'loan_repayment' && r.fee > 0 ? ` · 이자 ${formatAmount(r.fee)}원` : ''}
+                      {formatRecurringSchedule(r, false)}
                     </p>
                   </div>
                   <span className={`text-[15px] font-semibold mr-2 tabular-nums ${TYPE_COLORS[r.type]} ${!r.enabled ? 'opacity-50' : ''}`}>
@@ -265,7 +261,7 @@ export default function RecurringPage() {
             {(['expense', 'income', 'transfer', 'loan_repayment'] as TransactionType[]).map(t => (
               <button
                 key={t}
-                onClick={() => setForm(f => ({ ...f, type: t, category_id: '', asset_id: '', from_asset_id: '', to_asset_id: '', feeStr: '' }))}
+                onClick={() => setForm(f => f.type === t ? f : ({ ...f, type: t, category_id: '', asset_id: '', from_asset_id: '', to_asset_id: '', feeStr: '' }))}
                 className={`py-2 rounded-xl text-[13px] font-medium transition-colors ${form.type === t ? 'bg-[var(--color-primary)] text-white' : 'bg-[var(--color-surface-sub)] text-[var(--color-text-sub)]'}`}
               >
                 {TYPE_LABELS[t]}
@@ -367,22 +363,21 @@ export default function RecurringPage() {
                   ))}
                 </select>
               </div>
-              {form.type === 'loan_repayment' && (
-                <div>
-                  <p className="text-[12px] text-[var(--color-text-sub)] mb-1.5">이자 금액 (선택)</p>
-                  <div className="tds-field flex items-center gap-2 !py-0 focus-within:border-[var(--color-primary)]">
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      value={form.feeStr}
-                      onChange={e => setForm(f => ({ ...f, feeStr: fmtInput(e.target.value) }))}
-                      placeholder="0"
-                      className="flex-1 min-w-0 border-0 bg-transparent outline-none text-right !text-[16px] py-[13px] placeholder:text-[var(--color-text-placeholder)]"
-                    />
-                    <span className="shrink-0 text-[var(--color-text-sub)] text-sm">원</span>
-                  </div>
+              <div>
+                <p className="text-[12px] text-[var(--color-text-sub)] mb-1.5">{form.type === 'loan_repayment' ? '이자 금액' : '수수료'} (선택)</p>
+                <div className="tds-field flex items-center gap-2 !py-0 focus-within:border-[var(--color-primary)]">
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    aria-label={form.type === 'loan_repayment' ? '이자' : '수수료'}
+                    value={form.feeStr}
+                    onChange={e => setForm(f => ({ ...f, feeStr: fmtInput(e.target.value) }))}
+                    placeholder="0"
+                    className="flex-1 min-w-0 border-0 bg-transparent outline-none text-right !text-[16px] py-[13px] placeholder:text-[var(--color-text-placeholder)]"
+                  />
+                  <span className="shrink-0 text-[var(--color-text-sub)] text-sm">원</span>
                 </div>
-              )}
+              </div>
             </>
           )}
 
