@@ -1,8 +1,35 @@
 'use client'
 
-import { useLayoutEffect, useRef, type ReactNode } from 'react'
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useStore } from '@/lib/store'
+import type { StoreKey } from '@/lib/store-load'
 import SideNav from './SideNav'
 import BottomNav from './BottomNav'
+
+const collections: Record<StoreKey, string> = {
+  transactions: '거래', categories: '카테고리', budgets: '예산', assets: '자산',
+  savingsGoals: '저축 목표', wishlist: '위시리스트', memos: '메모',
+}
+
+function LoadNotice() {
+  const { failedLoads, refresh } = useStore()
+  const [retrying, setRetrying] = useState(false)
+  if (!failedLoads.length) return null
+
+  async function retry() {
+    setRetrying(true)
+    try { await refresh() } finally { setRetrying(false) }
+  }
+
+  return (
+    <div role="alert" className="flex shrink-0 items-center gap-3 bg-[var(--color-expense-subtle)] px-4 py-2 text-sm text-[var(--color-text)]">
+      <span className="flex-1">최신 {failedLoads.map(key => collections[key]).join('·')} 정보를 불러오지 못했습니다. 일부 내역이 누락될 수 있습니다.</span>
+      <button type="button" disabled={retrying} onClick={retry} className="min-h-11 shrink-0 font-semibold text-[var(--color-primary)]">
+        {retrying ? '확인 중…' : '다시 시도'}
+      </button>
+    </div>
+  )
+}
 
 export default function AppLayout({ children }: { children: ReactNode }) {
   const shellRef = useRef<HTMLDivElement>(null)
@@ -61,12 +88,13 @@ export default function AppLayout({ children }: { children: ReactNode }) {
         {/* main: overflow-hidden → 스크롤 불가, rubber-band 원천 차단 */}
         {/* pt: safe-area-inset-top + bg-surface → 상태바 영역 흰색 통일 */}
         <main
-          className="flex-1 min-h-0 overflow-hidden bg-[var(--color-surface)]"
+          className="flex flex-col flex-1 min-h-0 overflow-hidden bg-[var(--color-surface)]"
           style={{ paddingTop: 'env(safe-area-inset-top, 0px)' }}
         >
+          <LoadNotice />
           {/* 실제 스크롤 컨테이너 — 설정 등 자체 스크롤 없는 페이지의 폴백 */}
           <div
-            className="h-full overflow-y-auto"
+            className="min-h-0 flex-1 overflow-y-auto"
             style={{ overscrollBehavior: 'none' }}
           >
             {children}

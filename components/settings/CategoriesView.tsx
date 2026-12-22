@@ -20,7 +20,7 @@ interface CategoriesViewProps {
 
 export default function CategoriesView({ type }: CategoriesViewProps) {
   const ledgerRequest = useLedgerRequest()
-  const { categories, ready, applyCategorySettings } = useStore()
+  const { categories, ready, failedLoads, applyCategorySettings } = useStore()
   const [draft, setDraft] = useState<{
     original: Category[]
     items: LocalCategory[]
@@ -106,6 +106,8 @@ export default function CategoriesView({ type }: CategoriesViewProps) {
       setSaving(false)
     }
   }
+
+  if (!draft && !modal && failedLoads.includes('categories')) return null
 
   const title =
     type === 'income' ? '수입 카테고리' :

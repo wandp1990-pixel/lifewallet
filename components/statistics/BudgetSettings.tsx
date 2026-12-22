@@ -14,7 +14,7 @@ import CatIcon from '@/components/ui/CatIcon'
 export default function BudgetSettings() {
   const router = useRouter()
   const searchParams = useSearchParams()
-  const { categories, budgets, updateBudgets, ready } = useStore()
+  const { categories, budgets, updateBudgets, ready, failedLoads } = useStore()
   const ledgerRequest = useLedgerRequest()
 
   const displayMonth = getCurrentDisplayMonth(getMonthStartDay())
@@ -108,7 +108,7 @@ export default function BudgetSettings() {
     }
   }
 
-  if (!ready) return null
+  if (!ready || failedLoads.includes('categories') || failedLoads.includes('budgets')) return null
 
   if (expenseCategories.length === 0) {
     return (
