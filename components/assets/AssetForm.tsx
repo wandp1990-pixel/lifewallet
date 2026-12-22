@@ -1,7 +1,7 @@
 'use client'
 
 import { useLedgerRequest } from '@/lib/use-ledger-request'
-
+import { parseWonInput, wonInputProps } from '@/lib/won-input'
 import { useEffect, useState } from 'react'
 import { Trash2 } from 'lucide-react'
 import SlideUpSheet from '@/components/ui/SlideUpSheet'
@@ -25,16 +25,6 @@ const GROUP_TYPES: { value: AssetGroupType; label: string }[] = [
   { value: 'other', label: '기타' },
 ]
 
-function fmtInput(s: string, signed = false): string {
-  const digits = s.replace(/\D/g, '')
-  const sign = signed && s.startsWith('-') ? '-' : ''
-  return sign + (digits ? Number(digits).toLocaleString('ko-KR') : '')
-}
-
-function parseNum(s: string): number {
-  return parseInt(s.replace(/,/g, ''), 10) || 0
-}
-
 interface FormState {
   name: string
   group_type: AssetGroupType
@@ -54,8 +44,12 @@ interface FormState {
   monthly_payment: string
 }
 
+function editableBalance(asset: Asset) {
+  return isDebtAssetType(asset.group_type) ? getDebtBalance(asset.balance) : asset.balance
+}
+
 function assetToForm(asset: Asset): FormState {
-  const displayBalance = isDebtAssetType(asset.group_type) ? getDebtBalance(asset.balance) : asset.balance
+  const displayBalance = editableBalance(asset)
   return {
     name: asset.name,
     group_type: asset.group_type,
@@ -136,7 +130,7 @@ interface Props {
 // The list and the edit sheet must describe the same permanent deletion and retry it safely.
 export function useAssetDelete(onDeleted?: () => void) {
   const request = useLedgerRequest()
-  const { deleteAsset } = useStore()
+  const { deleteAsset, transactionsChanged } = useStore()
   const [target, setTarget] = useState<Asset | null>(null)
   const [deleting, setDeleting] = useState(false)
   const [error, setError] = useState('')
@@ -146,9 +140,14 @@ export function useAssetDelete(onDeleted?: () => void) {
     setDeleting(true)
     setError('')
     try {
-      const res = await request(`/api/assets/${encodeURIComponent(target.id)}`, { method: 'DELETE' })
+      const res = await request(`/api/assets/${encodeURIComponent(target.id)}`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ previous: target }),
+      })
       const data = await res.json()
       if (!res.ok || data?.ok !== true || data.deleted_id !== target.id) {
+        if (data?.error_detail?.code === 'CONFLICT' || res.status === 404) transactionsChanged()
         setError(res.status < 500 && typeof data?.error === 'string' ? data.error : '삭제 결과를 확인하지 못했습니다. 다시 시도해주세요.')
         return
       }
@@ -186,12 +185,11 @@ export function useAssetDelete(onDeleted?: () => void) {
 
 export default function AssetForm({ open, onClose, editing }: Props) {
   const ledgerRequest = useLedgerRequest()
-  const { addAsset, updateAsset, assets, categories } = useStore()
+  const { addAsset, updateAsset, assets, categories, transactionsChanged } = useStore()
   const assetCategories = categories.filter(c => c.type === 'asset' && c.visible)
   const [form, setForm] = useState<FormState>(editing ? assetToForm(editing) : DEFAULT_FORM)
-  // 열린 시점의 프리필 잔액 스냅샷. 제출 시 이 값과 같으면 balance를 전송하지 않는다 —
-  // 사용자가 안 바꾼 잔액을 재전송하면 폼이 낡았을 때 거래 반영분을 되돌린다. → DESIGN.md LF7
-  const [prefillBalance, setPrefillBalance] = useState<number>(editing ? parseNum(assetToForm(editing).balance) : 0)
+  // 편집 중 목록이 새로고침돼도 저장과 삭제 모두 처음 본 값과 비교한다.
+  const [original, setOriginal] = useState(editing)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const { requestDelete, confirming, deleteDialog } = useAssetDelete(onClose)
@@ -202,7 +200,7 @@ export default function AssetForm({ open, onClose, editing }: Props) {
   useEffect(() => {
     if (!open) return
     setForm(editing ? assetToForm(editing) : { ...DEFAULT_FORM, balance_date: todayStr() })
-    setPrefillBalance(editing ? parseNum(assetToForm(editing).balance) : 0)
+    setOriginal(editing)
     setError('')
     // editing은 의도적으로 deps에서 제외 — 열려 있는 동안 백그라운드 갱신이 입력을 덮지 않도록.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -219,50 +217,74 @@ export default function AssetForm({ open, onClose, editing }: Props) {
   async function handleSubmit() {
     if (busy) return
     if (!form.name.trim()) { setError('자산 이름을 입력해주세요'); return }
-    if (form.balance === '-' || !Number.isSafeInteger(Number(form.balance.replace(/,/g, '')))) {
-      setError('잔액을 원 단위 정수로 입력해 주세요.')
+    const debt = isDebtAssetType(form.group_type)
+    const balance = parseWonInput(form.balance, !debt)
+    const target = form.target_balance_enabled ? parseWonInput(form.target_balance) : 0
+    const principal = isLoan ? parseWonInput(form.principal) : 0
+    const payment = isLoan ? parseWonInput(form.monthly_payment) : 0
+    if (balance === null) {
+      setError(debt ? '부채 금액은 0원 이상의 정수로 입력해주세요.' : '잔액은 원 단위 정수로 입력해주세요.')
       return
     }
-
+    if (target === null || principal === null || payment === null) {
+      const label = target === null ? '목표 유지 금액' : principal === null ? '원금' : '월 상환액'
+      setError(label + '을 0원 이상의 정수로 입력해주세요.')
+      return
+    }
+    const rate = Number(form.interest_rate)
+    if (isLoan && form.interest_rate && (!/^(?:\d+\.?\d*|\.\d+)$/.test(form.interest_rate) || rate > 100)) {
+      setError('이자율은 0에서 100 사이의 숫자로 입력해주세요.')
+      return
+    }
+    if (isLoan && form.payment_day && !/^(?:0?[1-9]|[12]\d|3[01])$/.test(form.payment_day)) {
+      setError('상환일은 1일부터 31일 사이로 입력하거나 비워주세요.')
+      return
+    }
+    const balanceChanged = !original || balance !== editableBalance(original)
+    const dateChanged = !original || form.balance_date !== original.balance_date
+    if ((balanceChanged || dateChanged) && !form.balance_date) {
+      setError('잔액 기준일을 입력해주세요.')
+      return
+    }
     setSaving(true)
     setError('')
 
-    // 수정 시 잔액은 사용자가 실제로 바꿨을 때만 전송한다. 그대로 보내면 서버가
-    // "잔액이 바뀌었다"고 보고 차액만큼 잔액 조정 거래를 만들어 버린다. → DESIGN.md LF7
-    const balanceChanged = !editing || parseNum(form.balance) !== prefillBalance
+    // 잔액을 그대로 둔 정보 수정은 거래별 잔액 반영 상태를 초기화하지 않는다.
     const payload = {
+      ...(original && { previous: original }),
       name: form.name.trim(),
       group_type: form.group_type,
       group_name: form.group_name.trim(),
-      ...(balanceChanged && { balance: parseNum(form.balance) }),
-      balance_date: form.balance_date,
+      ...(balanceChanged && { balance }),
+      ...((balanceChanged || dateChanged) && { balance_date: form.balance_date }),
       visible: form.visible,
       track_detail: forceTrackDetail || form.track_detail,
       savings_tracking: forceSavingsTracking || form.savings_tracking,
       target_balance_enabled: form.target_balance_enabled,
-      target_balance: form.target_balance_enabled ? parseNum(form.target_balance) : 0,
+      target_balance: target,
       ...(isLoan && {
-        principal: parseNum(form.principal),
-        interest_rate: parseFloat(form.interest_rate) || 0,
+        principal,
+        interest_rate: rate,
         start_date: form.start_date || null,
         end_date: form.end_date || null,
-        payment_day: parseInt(form.payment_day) || 0,
-        monthly_payment: parseNum(form.monthly_payment),
+        payment_day: Number(form.payment_day),
+        monthly_payment: payment,
       }),
     }
 
     try {
-      const res = await ledgerRequest(editing ? `/api/assets/${encodeURIComponent(editing.id)}` : '/api/assets', {
-        method: editing ? 'PATCH' : 'POST',
+      const res = await ledgerRequest(original ? `/api/assets/${encodeURIComponent(original.id)}` : '/api/assets', {
+        method: original ? 'PATCH' : 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       })
       const data = await res.json()
-      if (!res.ok || !data?.id || (editing && data.id !== editing.id)) {
+      if (!res.ok || !data?.id || (original && data.id !== original.id)) {
+        if (data?.error_detail?.code === 'CONFLICT' || res.status === 404) transactionsChanged()
         setError(res.status < 500 && typeof data?.error === 'string' ? data.error : '저장 결과를 확인하지 못했습니다. 다시 시도해주세요.')
         return
       }
-      if (editing) updateAsset(data)
+      if (original) updateAsset(data)
       else if (!assets.some(asset => asset.id === data.id)) addAsset(data)
       onClose()
     } catch {
@@ -272,11 +294,11 @@ export default function AssetForm({ open, onClose, editing }: Props) {
     }
   }
 
-  const deleteBtn = editing ? (
+  const deleteBtn = original ? (
     <button
       type="button"
       disabled={busy}
-      onClick={() => requestDelete(editing)}
+      onClick={() => requestDelete(original)}
       className="inline-flex h-11 w-11 items-center justify-center rounded-xl hover:bg-[var(--color-surface-sub)] transition-colors"
       aria-label="삭제"
     >
@@ -290,7 +312,7 @@ export default function AssetForm({ open, onClose, editing }: Props) {
     <SlideUpSheet
       open={open}
       onClose={() => { if (!busy) onClose() }}
-      title={editing ? '자산 수정' : '자산 추가'}
+      title={original ? '자산 수정' : '자산 추가'}
       rightAction={deleteBtn}
     >
       <div inert={busy} className="space-y-4 pb-4">
@@ -359,8 +381,7 @@ export default function AssetForm({ open, onClose, editing }: Props) {
             <input
               type="text"
               inputMode="numeric"
-              value={form.balance}
-              onChange={e => set('balance', fmtInput(e.target.value, !isDebtAssetType(form.group_type)))}
+              {...wonInputProps(form.balance, value => set('balance', value), !isDebtAssetType(form.group_type))}
               placeholder="0"
               className="flex-1 min-w-0 text-right text-[22px] font-bold text-[var(--color-text)] bg-transparent py-3 outline-none placeholder:text-[var(--color-text-placeholder)]"
             />
@@ -373,6 +394,7 @@ export default function AssetForm({ open, onClose, editing }: Props) {
           <label className="text-xs font-medium text-[var(--color-text-sub)] mb-1.5 block">잔액 기준일</label>
           <input
             type="date"
+            max={todayStr()}
             value={form.balance_date}
             onChange={e => set('balance_date', e.target.value)}
             className="tds-field"
@@ -392,8 +414,7 @@ export default function AssetForm({ open, onClose, editing }: Props) {
                 <input
                   type="text"
                   inputMode="numeric"
-                  value={form.principal}
-                  onChange={e => set('principal', fmtInput(e.target.value))}
+                  {...wonInputProps(form.principal, value => set('principal', value))}
                   placeholder="0"
                   className="flex-1 min-w-0 text-right text-[16px] text-[var(--color-text)] bg-transparent py-2.5 outline-none"
                 />
@@ -407,7 +428,7 @@ export default function AssetForm({ open, onClose, editing }: Props) {
                 type="text"
                 inputMode="decimal"
                 value={form.interest_rate}
-                onChange={e => set('interest_rate', e.target.value.replace(/[^0-9.]/g, ''))}
+                onChange={e => set('interest_rate', e.target.value)}
                 placeholder="3.5"
                 className="tds-field"
               />
@@ -441,11 +462,7 @@ export default function AssetForm({ open, onClose, editing }: Props) {
                   type="text"
                   inputMode="numeric"
                   value={form.payment_day}
-                  onChange={e => {
-                    const v = e.target.value.replace(/\D/g, '')
-                    const n = parseInt(v, 10)
-                    if (!v || (n >= 1 && n <= 31)) set('payment_day', v)
-                  }}
+                  onChange={e => set('payment_day', e.target.value)}
                   placeholder="25"
                   className="tds-field !py-2.5 !text-[16px] !px-3"
                 />
@@ -456,8 +473,7 @@ export default function AssetForm({ open, onClose, editing }: Props) {
                   <input
                     type="text"
                     inputMode="numeric"
-                    value={form.monthly_payment}
-                    onChange={e => set('monthly_payment', fmtInput(e.target.value))}
+                    {...wonInputProps(form.monthly_payment, value => set('monthly_payment', value))}
                     placeholder="0"
                     className="flex-1 min-w-0 text-right text-[16px] text-[var(--color-text)] bg-transparent py-2.5 outline-none"
                   />
@@ -531,8 +547,7 @@ export default function AssetForm({ open, onClose, editing }: Props) {
               <input
                 type="text"
                 inputMode="numeric"
-                value={form.target_balance}
-                onChange={e => set('target_balance', fmtInput(e.target.value))}
+                {...wonInputProps(form.target_balance, value => set('target_balance', value))}
                 placeholder="0"
                 className="flex-1 min-w-0 text-right text-[22px] font-bold text-[var(--color-text)] bg-transparent py-3 outline-none placeholder:text-[var(--color-text-placeholder)]"
               />
