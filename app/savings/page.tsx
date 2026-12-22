@@ -3,6 +3,7 @@
 import { useState, useMemo } from 'react'
 import { Plus, PiggyBank } from 'lucide-react'
 import { useStore } from '@/lib/store'
+import { savingsProgress } from '@/lib/savings'
 import { formatAmount } from '@/lib/utils'
 import SavingsGoalCard from '@/components/savings/SavingsGoalCard'
 import SavingsGoalForm from '@/components/savings/SavingsGoalForm'
@@ -24,7 +25,7 @@ export default function SavingsPage() {
 
   const totalCurrent = savingsGoals.reduce((s, g) => s + g.current_amount, 0)
   const totalTarget = savingsGoals.reduce((s, g) => s + g.target_amount, 0)
-  const totalPct = totalTarget > 0 ? Math.min(100, Math.round((totalCurrent / totalTarget) * 100)) : 0
+  const totalPct = savingsProgress(totalCurrent, totalTarget)
 
   function openEdit(goal: SavingsGoal) {
     setEditing(goal)

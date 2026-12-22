@@ -1,0 +1,70 @@
+import assert from 'node:assert/strict'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { NextRequest } from 'next/server'
+import { savingsDayLabel, savingsProgress } from '../lib/savings'
+
+async function main() {
+  assert.equal(savingsProgress(999, 1000), 99)
+  assert.equal(savingsProgress(1100, 1000), 100)
+  assert.equal(savingsProgress(10, 0), 0)
+  assert.equal(savingsDayLabel('2024-03-01', new Date('2024-02-29T14:59Z')), 'D-1')
+  assert.equal(savingsDayLabel('2024-03-01', new Date('2024-02-29T15:00Z')), 'D-Day')
+  assert.equal(savingsDayLabel('2024-03-01', new Date('2024-03-01T15:00Z')), '1일 지남')
+
+  const dir = await mkdtemp(join(tmpdir(), 'lifewallet-savings-'))
+  process.env.TURSO_DATABASE_URL = `file:${join(dir, 'test.db')}`
+  delete process.env.TURSO_AUTH_TOKEN
+  process.env.WORK_MCP_TOKEN = 'local-fixture-only-owner-token-with-32-chars'
+  const { default: db } = await import('../lib/db')
+  const { GET, POST } = await import('../app/api/savings/route')
+  const { PATCH, DELETE } = await import('../app/api/savings/[id]/route')
+  const request = (method: string, body?: unknown) => new NextRequest('http://localhost/api/savings', {
+    method,
+    headers: { authorization: 'Bearer ' + process.env.WORK_MCP_TOKEN, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+  const list = async () => (await GET(request('GET'))).json()
+  try {
+    assert.deepEqual(await list(), [])
+    await db.execute("INSERT INTO assets (id,group_type,name,balance) VALUES ('s','savings','s',3500)")
+    const input = { name: '  test  ', target_amount: 1000, current_amount: 999, target_date: '2028-02-29', asset_id: 's' }
+    const createRequest = () => {
+      const req = request('POST', input)
+      req.headers.set('Idempotency-Key', 'test-goal-retry')
+      return req
+    }
+    const create = await POST(createRequest())
+    assert.equal(create.status, 201)
+    const goal = await create.json()
+    assert.deepEqual(await (await POST(createRequest())).json(), goal)
+    assert.equal(goal.name, 'test')
+    assert.equal(goal.current_amount, 999)
+    const context = { params: Promise.resolve({ id: goal.id }) }
+    const patch = (fields: object) => PATCH(request('PATCH', fields), context)
+    for (const invalid of [
+      { name: '  ' }, { target_amount: 0 }, { target_amount: '10' }, { target_amount: null },
+      { current_amount: -1 }, { current_amount: 1.5 }, { target_date: '2027-02-29' },
+      { asset_id: 'missing' }, { memo: [] },
+    ]) {
+      assert.equal((await POST(request('POST', { ...input, ...invalid }))).status, 400)
+      assert.equal((await patch(invalid)).status, 400)
+    }
+    assert.equal((await POST(request('POST', { name: 'no amount' }))).status, 400)
+    assert.deepEqual(await list(), [goal])
+    const changes = { current_amount: 1100, asset_id: '', target_date: '' }
+    assert.deepEqual(await (await patch(changes)).json(), { ...goal, ...changes })
+    assert.deepEqual(await list(), [{ ...goal, ...changes }])
+    assert.equal((await db.execute('SELECT balance FROM assets')).rows[0].balance, 3500)
+    assert.equal((await DELETE(request('DELETE'), context)).status, 200)
+    assert.equal((await DELETE(request('DELETE'), context)).status, 404)
+    assert.equal((await patch({ memo: 'gone' })).status, 404)
+    assert.deepEqual(await list(), [])
+    console.log('Savings goal checks passed')
+  } finally {
+    db.close()
+    await rm(dir, { recursive: true, force: true })
+  }
+}
+main().catch(error => { console.error(error); process.exitCode = 1 })

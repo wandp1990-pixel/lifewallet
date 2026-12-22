@@ -1,8 +1,8 @@
 'use client'
 
 import { useState, useEffect } from 'react'
+import { useLedgerRequest } from '@/lib/use-ledger-request'
 import { useStore } from '@/lib/store'
-import { generateId } from '@/lib/utils'
 import SlideUpSheet from '@/components/ui/SlideUpSheet'
 import type { SavingsGoal } from '@/lib/types'
 
@@ -14,6 +14,7 @@ interface Props {
 }
 
 export default function SavingsGoalForm({ open, onClose, editing, defaultAssetId }: Props) {
+  const request = useLedgerRequest()
   const { assets, addSavingsGoal, updateSavingsGoal } = useStore()
   const [name, setName] = useState('')
   const [targetAmount, setTargetAmount] = useState('')
@@ -22,9 +23,11 @@ export default function SavingsGoalForm({ open, onClose, editing, defaultAssetId
   const [assetId, setAssetId] = useState('')
   const [memo, setMemo] = useState('')
   const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
 
   useEffect(() => {
     if (open) {
+      setError('')
       setName(editing?.name ?? '')
       setTargetAmount(editing ? String(editing.target_amount) : '')
       setCurrentAmount(editing ? String(editing.current_amount) : '0')
@@ -34,37 +37,48 @@ export default function SavingsGoalForm({ open, onClose, editing, defaultAssetId
     }
   }, [open, editing, defaultAssetId])
 
-  const savingsAssets = assets.filter(a => a.group_type === 'savings')
+  const savingsAssets = assets.filter(a => a.group_type === 'savings' || a.id === assetId)
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
-    if (!name.trim()) return
-    setSaving(true)
-    const goal: SavingsGoal = {
-      id: editing?.id ?? generateId('sav'),
-      name: name.trim(),
-      target_amount: Number(targetAmount) || 0,
-      current_amount: Number(currentAmount) || 0,
-      target_date: targetDate,
-      asset_id: assetId,
-      memo: memo.trim(),
-      created_at: editing?.created_at ?? new Date().toISOString(),
+    if (!name.trim() || saving) return
+    const target = Number(targetAmount)
+    const current = Number(currentAmount)
+    if (!Number.isSafeInteger(target) || target < 1 || !Number.isSafeInteger(current) || current < 0) {
+      setError('목표 금액은 1원 이상, 현재 금액은 0원 이상으로 입력해 주세요.')
+      return
     }
-    const url = editing ? `/api/savings/${editing.id}` : '/api/savings'
-    const method = editing ? 'PATCH' : 'POST'
-    const res = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(goal) })
-    const data = await res.json()
-    if (editing) updateSavingsGoal(data)
-    else addSavingsGoal(data)
-    setSaving(false)
-    onClose()
+    setError('')
+    setSaving(true)
+    try {
+      const res = await request(editing ? `/api/savings/${editing.id}` : '/api/savings', {
+        method: editing ? 'PATCH' : 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: name.trim(), target_amount: target, current_amount: current,
+          target_date: targetDate, asset_id: assetId, memo: memo.trim(),
+        }),
+      })
+      const data = await res.json()
+      if (!res.ok || !data?.id || (editing && data.id !== editing.id)) {
+        setError(res.status < 500 && typeof data?.error === 'string' ? data.error : '목표 저장을 확인하지 못했습니다. 목록을 새로고침해 주세요.')
+        return
+      }
+      if (editing) updateSavingsGoal(data)
+      else addSavingsGoal(data)
+      onClose()
+    } catch {
+      setError('저장 결과를 확인하지 못했습니다. 다시 저장하기 전에 목록을 새로고침해 주세요.')
+    } finally {
+      setSaving(false)
+    }
   }
 
   const inputCls = 'w-full border border-[var(--color-border)] rounded-xl px-4 py-3 text-[16px] text-[var(--color-text)] bg-[var(--color-surface)] focus:outline-none focus:border-[var(--color-primary)]'
   const labelCls = 'block text-sm font-medium text-[var(--color-text-sub)] mb-1'
 
   return (
-    <SlideUpSheet open={open} onClose={onClose} title={editing ? '목표 수정' : '목표 추가'}>
+    <SlideUpSheet open={open} onClose={() => { if (!saving) onClose() }} title={editing ? '목표 수정' : '목표 추가'}>
       <form onSubmit={handleSubmit} className="space-y-4">
         <div>
           <label className={labelCls}>목표 이름 *</label>
@@ -90,11 +104,13 @@ export default function SavingsGoalForm({ open, onClose, editing, defaultAssetId
               <option key={a.id} value={a.id}>{a.name}</option>
             ))}
           </select>
+          {assetId && <p className="mt-1 text-xs text-[var(--color-text-sub)]">현재 금액은 직접 입력하며, 연결한 자산의 잔액과 자동으로 동기화되지 않아요.</p>}
         </div>
         <div>
           <label className={labelCls}>메모</label>
           <input className={inputCls} value={memo} onChange={e => setMemo(e.target.value)} placeholder="선택 입력" />
         </div>
+        {error && <p role="alert" className="text-sm text-[var(--color-expense)]">{error}</p>}
         <button
           type="submit"
           disabled={saving || !name.trim()}

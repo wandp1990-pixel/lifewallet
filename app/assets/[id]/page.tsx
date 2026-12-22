@@ -3,6 +3,7 @@
 import { use, useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { ChevronLeft, Pencil } from 'lucide-react'
+import { savingsDayLabel, savingsProgress } from '@/lib/savings'
 import { useStore } from '@/lib/store'
 import { formatAmount, formatDate } from '@/lib/utils'
 import { assetBalanceDelta, transactionAffectsBalance, estimateLoanPayoff, getDebtBalance, getLoanRepaymentPrincipal, isDebtAssetType } from '@/lib/finance'
@@ -219,14 +220,14 @@ function SavingsDetail({ assetId }: { assetId: string }) {
           </div>
         ) : (
           linkedGoals.map(goal => {
-            const pct = goal.target_amount > 0 ? Math.min(100, Math.round((goal.current_amount / goal.target_amount) * 100)) : 0
+            const pct = savingsProgress(goal.current_amount, goal.target_amount)
             return (
               <div key={goal.id} className="px-4 py-3 border-b border-[var(--color-border)] last:border-b-0 space-y-2">
                 <div className="flex items-center justify-between">
                   <p className="text-sm font-medium text-[var(--color-text)]">{goal.name}</p>
                   {goal.target_date && (
                     <p className="text-xs text-[var(--color-text-sub)]">
-                      {dDay(goal.target_date)}
+                      {savingsDayLabel(goal.target_date)}
                     </p>
                   )}
                 </div>
@@ -247,13 +248,6 @@ function SavingsDetail({ assetId }: { assetId: string }) {
       <BalanceHistory asset={asset} transactions={history} />
     </div>
   )
-}
-
-function dDay(dateStr: string): string {
-  const diff = Math.ceil((new Date(dateStr).getTime() - Date.now()) / (1000 * 60 * 60 * 24))
-  if (diff > 0) return `D-${diff}`
-  if (diff === 0) return 'D-Day'
-  return `목표일 ${Math.abs(diff)}일 지남`
 }
 
 function BalanceHistory({ asset, transactions }: { asset: Asset; transactions: Transaction[] }) {
