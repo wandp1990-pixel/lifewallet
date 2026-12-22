@@ -5,7 +5,7 @@ import { useRouter, useSearchParams } from 'next/navigation'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { useStore } from '@/lib/store'
 import { getBudgetForMonth, isDirectBudget } from '@/lib/budget'
-import { getDisplayMonth, getMonthStartDay } from '@/lib/monthStart'
+import { getCurrentDisplayMonth, getMonthStartDay } from '@/lib/monthStart'
 import type { Budget } from '@/lib/types'
 import { formatAmount } from '@/lib/utils'
 import Link from 'next/link'
@@ -16,8 +16,7 @@ export default function BudgetSettings() {
   const searchParams = useSearchParams()
   const { categories, budgets, setBudget, deleteBudget, ready } = useStore()
 
-  const now = new Date()
-  const displayMonth = getDisplayMonth(now, getMonthStartDay())
+  const displayMonth = getCurrentDisplayMonth(getMonthStartDay())
   const initYear = Number(searchParams.get('year') || displayMonth.year)
   const initMonth = Number(searchParams.get('month') || displayMonth.month)
 

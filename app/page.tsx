@@ -6,8 +6,8 @@ import { ChevronLeft, ChevronRight, ArrowUpDown, Repeat, Search, Plus } from 'lu
 import { useStore } from '@/lib/store'
 import { getExpenseAmount, getOutflowAmount, isLoanReceivedTransaction } from '@/lib/finance'
 import type { Transaction, RecurringTransaction, Memo } from '@/lib/types'
-import { formatAmount } from '@/lib/utils'
-import { getDateInDisplayMonth, getDisplayMonth, getMonthStartDay, getMonthRange } from '@/lib/monthStart'
+import { formatAmount, todayStr } from '@/lib/utils'
+import { getDateInDisplayMonth, getCurrentDisplayMonth, getMonthStartDay, getMonthRange } from '@/lib/monthStart'
 import { fetcher } from '@/lib/fetcher'
 import ListTab from '@/components/ledger/ListTab'
 import CalendarTab from '@/components/ledger/CalendarTab'
@@ -38,10 +38,6 @@ const TABS: { id: ViewType; label: string }[] = [
   { id: 'memo', label: '메모' },
 ]
 
-function localDateKey(date: Date): string {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
-}
-
 export default function LedgerPage() {
   const { categories, assets, memos } = useStore()
 
@@ -71,7 +67,7 @@ export default function LedgerPage() {
 
   useEffect(() => {
     const startDay = getMonthStartDay()
-    const displayMonth = getDisplayMonth(new Date(), startDay)
+    const displayMonth = getCurrentDisplayMonth(startDay)
     setMonthStartDay(startDay)
     setYear(displayMonth.year)
     setMonth(displayMonth.month)
@@ -103,12 +99,10 @@ export default function LedgerPage() {
   const { data: recurringRaw, mutate: mutateRecurring } = useSWR<RecurringTransaction[]>('/api/recurring', fetcher)
   const recurringList = recurringRaw ?? []
 
-  const currentDisplayMonth = monthStartDay === null
-    ? { year: now.getFullYear(), month: now.getMonth() + 1 }
-    : getDisplayMonth(now, monthStartDay)
+  const todayKey = todayStr()
+  const currentDisplayMonth = getCurrentDisplayMonth(monthStartDay ?? 1, todayKey)
   const currentMonthKey = `${year}-${String(month).padStart(2, '0')}`
   const isCurrentMonth = year === currentDisplayMonth.year && month === currentDisplayMonth.month
-  const todayKey = localDateKey(now)
   const pendingRecurring = recurringList.filter(r => {
     if (!r.enabled || r.last_applied_month === currentMonthKey || monthStartDay === null) return false
     const dueDate = getDateInDisplayMonth(year, month, r.day_of_month, monthStartDay)
@@ -559,7 +553,7 @@ export default function LedgerPage() {
       <MemoForm
         open={memoFormOpen}
         editing={editingMemo}
-        defaultDate={isCurrentMonth ? new Date().toISOString().slice(0, 10) : `${currentMonthKey}-01`}
+        defaultDate={isCurrentMonth ? todayKey : getMonthRange(year, month, monthStartDay ?? 1).from}
         onClose={() => { setMemoFormOpen(false); setEditingMemo(null) }}
       />
 

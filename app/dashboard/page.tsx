@@ -8,7 +8,7 @@ import { useStore } from '@/lib/store'
 import { getBudgetForMonth } from '@/lib/budget'
 import { getDebtBalance, getExpenseAmount, getOutflowAmount, isDebtAssetType } from '@/lib/finance'
 import { formatAmount } from '@/lib/utils'
-import { getDisplayMonth, getMonthStartDay, getMonthRange } from '@/lib/monthStart'
+import { getCurrentDisplayMonth, getMonthStartDay, getMonthRange } from '@/lib/monthStart'
 import { fetcher } from '@/lib/fetcher'
 import type { Transaction } from '@/lib/types'
 import KpiCard from '@/components/dashboard/KpiCard'
@@ -41,7 +41,7 @@ export default function DashboardPage() {
 
   useEffect(() => {
     const startDay = getMonthStartDay()
-    const displayMonth = getDisplayMonth(new Date(), startDay)
+    const displayMonth = getCurrentDisplayMonth(startDay)
     setMonthStartDay(startDay)
     setYear(displayMonth.year)
     setMonth(displayMonth.month)

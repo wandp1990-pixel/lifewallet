@@ -1,7 +1,7 @@
 'use client'
 
 import type { Transaction } from '@/lib/types'
-import { formatAmount } from '@/lib/utils'
+import { formatAmount, todayStr } from '@/lib/utils'
 import { getMonthRange } from '@/lib/monthStart'
 
 interface Props {
@@ -28,8 +28,7 @@ function addDays(date: Date, days: number): Date {
 }
 
 export default function CalendarTab({ year, month, monthStartDay, transactions, selectedDate, onSelectDate }: Props) {
-  const now = new Date()
-  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+  const today = todayStr()
 
   const { from, to } = getMonthRange(year, month, monthStartDay)
   const rangeStart = new Date(`${from}T00:00:00`)

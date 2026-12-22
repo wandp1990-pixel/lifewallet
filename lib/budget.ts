@@ -1,42 +1,68 @@
-import type { Budget } from './types'
-import { getMonthRange } from './monthStart'
+import type { Budget, Category, Transaction } from './types'
+import { DAY_MS, getMonthRange } from './monthStart'
+import { todayStr } from './utils'
+
+// A budget, including an explicit zero, overrides earlier months for up to 24 months.
+function latestBudget(budgets: Budget[], categoryId: string, year: number, month: number) {
+  let best: Budget | undefined
+  let bestAge = 25
+  for (const budget of budgets) {
+    if (budget.category_id !== categoryId) continue
+    const age = (year - budget.year) * 12 + month - budget.month
+    if (age < 0 || age >= bestAge) continue
+    if (age === 0) return budget
+    best = budget
+    bestAge = age
+  }
+  return best
+}
 
 export function getBudgetForMonth(budgets: Budget[], categoryId: string, year: number, month: number): number {
-  const direct = budgets.find(b => b.year === year && b.month === month && b.category_id === categoryId)
-  if (direct) return direct.amount
+  return latestBudget(budgets, categoryId, year, month)?.amount ?? 0
+}
 
-  let y = year
-  let m = month - 1
-  for (let i = 0; i < 24; i++) {
-    if (m < 1) {
-      m = 12
-      y--
-    }
-    const found = budgets.find(b => b.year === y && b.month === m && b.category_id === categoryId)
-    if (found) return found.amount
-    m--
+export function getBudgetSummary(
+  categories: Category[], budgets: Budget[], transactions: Pick<Transaction, 'type' | 'amount' | 'category_id'>[],
+  year: number, month: number,
+) {
+  const spending = new Map<string, number>()
+  for (const tx of transactions) {
+    if (tx.type !== 'expense') continue
+    spending.set(tx.category_id, (spending.get(tx.category_id) ?? 0) + tx.amount)
   }
-  return 0
+
+  // Use the same categories for the displayed amounts, usage rate and projection.
+  const rows = categories
+    .filter(cat => cat.type === 'expense' && cat.visible && !cat.budget_excluded)
+    .map(cat => {
+      const entry = latestBudget(budgets, cat.id, year, month)
+      const budget = entry?.amount ?? 0
+      const spent = spending.get(cat.id) ?? 0
+      const isDirect = entry?.year === year && entry.month === month
+      const pct = budget > 0 ? Math.min(100, spent / budget * 100) : 0
+      return { cat, budget, spent, isDirect, pct, over: budget > 0 && spent > budget }
+    })
+  return {
+    rows,
+    totalBudget: rows.reduce((sum, row) => sum + row.budget, 0),
+    trackedExpense: rows.reduce((sum, row) => sum + row.spent, 0),
+  }
 }
 
 export function isDirectBudget(budgets: Budget[], categoryId: string, year: number, month: number): boolean {
   return budgets.some(b => b.year === year && b.month === month && b.category_id === categoryId)
 }
 
-function formatLocalDate(date: Date): string {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
-}
-
-export function getBudgetPace(totalBudget: number, spent: number, year: number, month: number, monthStartDay: number) {
+export function getBudgetPace(
+  totalBudget: number, spent: number, year: number, month: number, monthStartDay: number,
+  today = todayStr(),
+) {
   const { from, to } = getMonthRange(year, month, monthStartDay)
-  const now = new Date()
-  const today = formatLocalDate(now)
-  const periodStart = new Date(`${from}T00:00:00`)
-  const periodEnd = new Date(`${to}T00:00:00`)
-  const totalDays = Math.round((periodEnd.getTime() - periodStart.getTime()) / 86400000) + 1
+  const start = Date.parse(from)
+  const totalDays = (Date.parse(to) - start) / DAY_MS + 1
   const isCurrentPeriod = today >= from && today <= to
   const elapsedDays = isCurrentPeriod
-    ? Math.round((now.getTime() - periodStart.getTime()) / 86400000) + 1
+    ? (Date.parse(today) - start) / DAY_MS + 1
     : today > to ? totalDays : 0
   const dayPct = totalDays > 0 ? (elapsedDays / totalDays) * 100 : 0
   const spendPct = totalBudget > 0 ? (spent / totalBudget) * 100 : 0

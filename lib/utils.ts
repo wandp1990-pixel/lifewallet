@@ -14,8 +14,12 @@ export function formatDate(date: string): string {
   return new Intl.DateTimeFormat('ko-KR', { month: 'long', day: 'numeric', weekday: 'short' }).format(parsed)
 }
 
-export function todayStr(): string {
-  return new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
+const seoulDate = new Intl.DateTimeFormat('sv-SE', {
+  timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit',
+})
+
+export function todayStr(now = new Date()): string {
+  return seoulDate.format(now)
 }
 
 export function generateId(prefix: string): string {

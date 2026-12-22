@@ -1,7 +1,7 @@
 'use client'
 
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
-import { getDisplayMonth, getMonthRange, getMonthStartDay } from './monthStart'
+import { getCurrentDisplayMonth, getMonthRange, getMonthStartDay } from './monthStart'
 import type { Transaction, Category, Asset, Budget, SavingsGoal, WishlistItem, Memo } from './types'
 
 interface StoreState {
@@ -82,9 +82,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   // 실패 항목은 빈 배열로 덮어쓰지 않고 이전 상태를 유지한다. 실패가 남으면 백그라운드에서
   // 자가 복구를 시도한다(최대 3회). → LF3
   const load = async (retriesLeft = 3): Promise<void> => {
-    const now = new Date()
     const monthStartDay = getMonthStartDay()
-    const { year, month } = getDisplayMonth(now, monthStartDay)
+    const { year, month } = getCurrentDisplayMonth(monthStartDay)
     const { from, to } = getMonthRange(year, month, monthStartDay)
     const results = await Promise.allSettled([
       fetchJson<Transaction[]>(`/api/transactions?from=${from}&to=${to}`),

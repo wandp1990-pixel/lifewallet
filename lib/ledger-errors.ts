@@ -1,3 +1,7 @@
+import { todayStr as koreaToday } from './utils'
+
+export { koreaToday }
+
 export class LedgerError extends Error {
   constructor(
     public code: string,
@@ -28,14 +32,6 @@ export function validDate(value: unknown): value is string {
     !Number.isNaN(Date.parse(value)) &&
     new Date(value).toISOString().slice(0, 10) === value
   )
-}
-export function koreaToday(now = new Date()) {
-  return new Intl.DateTimeFormat('sv-SE', {
-    timeZone: 'Asia/Seoul',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(now)
 }
 export function ledgerDate(value: unknown, field: string, allowFuture = false): string {
   if (!validDate(value) || value < '1900-01-01' || (!allowFuture && value > koreaToday()))

@@ -6,7 +6,7 @@ import useSWR from 'swr'
 import { AlertTriangle, ChevronDown, ChevronLeft, ChevronRight, CircleDollarSign, Landmark, PieChart as PieChartIcon, PiggyBank, Scale, Sparkles, Target, WalletCards } from 'lucide-react'
 import { PieChart, Pie, Cell, ResponsiveContainer, ComposedChart, Area, Bar, XAxis, YAxis, Tooltip, CartesianGrid } from 'recharts'
 import { fetcher } from '@/lib/fetcher'
-import { getDisplayMonth, getMonthStartDay } from '@/lib/monthStart'
+import { getCurrentDisplayMonth, getMonthStartDay } from '@/lib/monthStart'
 import type { MonthlyReport } from '@/lib/report'
 import { cn, formatAmount } from '@/lib/utils'
 import { ESSENTIALITY_COLOR } from '@/lib/colors'
@@ -61,7 +61,7 @@ export default function MonthlyReportView() {
 
   useEffect(() => {
     const startDay = getMonthStartDay()
-    const displayMonth = getDisplayMonth(new Date(), startDay)
+    const displayMonth = getCurrentDisplayMonth(startDay)
     setYear(displayMonth.year)
     setMonth(displayMonth.month)
     setMonthStartDay(startDay)

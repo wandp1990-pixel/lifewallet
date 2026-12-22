@@ -1,3 +1,4 @@
+import { todayStr } from './utils'
 import type { Asset, AssetGroupType, Category, Transaction, TransactionType } from './types'
 
 export const DEBT_TYPES: AssetGroupType[] = ['card', 'minus_account', 'loan', 'insurance']
@@ -139,7 +140,7 @@ export function estimateLoanPayoff({
   annualInterestRate = 0,
   monthlyPayment = 0,
   paymentDay = 0,
-  fromDate = new Date().toISOString().slice(0, 10),
+  fromDate = todayStr(),
 }: {
   balance: number
   annualInterestRate?: number

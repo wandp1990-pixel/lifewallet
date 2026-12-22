@@ -1,3 +1,5 @@
+import { todayStr } from './utils'
+
 export const MONTH_START_KEY = 'lw_month_start_day'
 
 export function getMonthStartDay(): number {
@@ -21,6 +23,25 @@ export function getDisplayMonth(date: Date, startDay: number): { year: number; m
     year: base.getFullYear(),
     month: base.getMonth() + 1,
   }
+}
+
+export function getCurrentDisplayMonth(startDay: number, today = todayStr()) {
+  return getDisplayMonth(new Date(`${today}T00:00:00`), startDay)
+}
+
+// Date-only keys are independent of the device's UTC offset and daylight saving time.
+export const DAY_MS = 86_400_000
+
+export function getWeekRanges(from: string, to: string) {
+  const ranges: { from: string; to: string }[] = []
+  const end = Date.parse(to)
+  for (let day = Date.parse(from); day <= end; day += 7 * DAY_MS) {
+    ranges.push({
+      from: new Date(day).toISOString().slice(0, 10),
+      to: new Date(Math.min(day + 6 * DAY_MS, end)).toISOString().slice(0, 10),
+    })
+  }
+  return ranges
 }
 
 // Returns the actual date range for a given display month (year/month) with custom start day.

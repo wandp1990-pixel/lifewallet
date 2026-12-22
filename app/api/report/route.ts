@@ -1,7 +1,7 @@
 import { ownerApi } from '@/lib/ledger-api'
 import { NextRequest, NextResponse } from 'next/server'
 import db, { initDb, rowToAsset } from '@/lib/db'
-import { getMonthRange } from '@/lib/monthStart'
+import { getCurrentDisplayMonth, getMonthRange } from '@/lib/monthStart'
 import { buildMonthlyReport } from '@/lib/report'
 import type { Budget, Category, RecurringTransaction, SavingsGoal, Transaction, WishlistItem } from '@/lib/types'
 
@@ -40,10 +40,10 @@ async function handleGET(req: NextRequest) {
   await initDb()
 
   const { searchParams } = new URL(req.url)
-  const now = new Date()
-  const year = parseInteger(searchParams.get('year'), now.getFullYear())
-  const month = parseInteger(searchParams.get('month'), now.getMonth() + 1)
   const monthStartDay = parseInteger(searchParams.get('monthStartDay'), 1)
+  const current = getCurrentDisplayMonth(monthStartDay)
+  const year = parseInteger(searchParams.get('year'), current.year)
+  const month = parseInteger(searchParams.get('month'), current.month)
 
   if (month < 1 || month > 12 || monthStartDay < 1 || monthStartDay > 28) {
     return NextResponse.json({ error: '보고서 기준 월을 확인해주세요' }, { status: 400 })

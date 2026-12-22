@@ -4,16 +4,10 @@ import { useState, useMemo } from 'react'
 import { ChevronDown, ChevronUp } from 'lucide-react'
 import { getOutflowAmount } from '@/lib/finance'
 import type { Transaction } from '@/lib/types'
-import { formatAmount } from '@/lib/utils'
-import { getDisplayMonth, getMonthRange } from '@/lib/monthStart'
+import { formatAmount, todayStr } from '@/lib/utils'
+import { getCurrentDisplayMonth, getMonthRange, getWeekRanges } from '@/lib/monthStart'
 
 const MONTH_NAMES = ['1월', '2월', '3월', '4월', '5월', '6월', '7월', '8월', '9월', '10월', '11월', '12월']
-
-function addDays(dateStr: string, days: number): string {
-  const d = new Date(dateStr + 'T00:00:00')
-  d.setDate(d.getDate() + days)
-  return d.toISOString().split('T')[0]
-}
 
 function fmtMD(dateStr: string): string {
   const [, m, d] = dateStr.split('-')
@@ -44,9 +38,8 @@ interface Props {
 }
 
 export default function MonthlyTab({ year, transactions, monthStartDay, loading }: Props) {
-  const today = new Date()
-  const todayStr = today.toISOString().split('T')[0]
-  const { year: currentYear, month: currentMonth } = getDisplayMonth(today, monthStartDay)
+  const today = todayStr()
+  const { year: currentYear, month: currentMonth } = getCurrentDisplayMonth(monthStartDay, today)
 
   const defaultExpanded = year === currentYear ? currentMonth : 12
   const [expandedMonths, setExpandedMonths] = useState<Set<number>>(new Set([defaultExpanded]))
@@ -63,26 +56,25 @@ export default function MonthlyTab({ year, transactions, monthStartDay, loading 
       const monthExpense = getOutflowAmount(periodTxns)
 
       // 7일 단위 주간 분할
-      const weeks: WeekRow[] = []
-      let cursor = from
-      while (cursor <= to) {
-        const weekTo = addDays(cursor, 6)
-        const weekTxns = periodTxns.filter(t => t.date >= cursor && t.date <= weekTo)
-        const wIncome = weekTxns.filter(t => t.type === 'income').reduce((s, t) => s + t.amount, 0)
-        const wExpense = getOutflowAmount(weekTxns)
-        weeks.push({ from: cursor, to: weekTo, income: wIncome, expense: wExpense, isCurrent: todayStr >= cursor && todayStr <= weekTo })
-        cursor = addDays(cursor, 7)
-      }
+      const weeks = getWeekRanges(from, to).map(({ from, to }) => {
+        const weekTxns = periodTxns.filter(t => t.date >= from && t.date <= to)
+        return {
+          from, to,
+          income: weekTxns.filter(t => t.type === 'income').reduce((s, t) => s + t.amount, 0),
+          expense: getOutflowAmount(weekTxns),
+          isCurrent: today >= from && today <= to,
+        }
+      })
 
       result.push({ month: m, income: monthIncome, expense: monthExpense, weeks, to })
     }
     return result
-  }, [year, transactions, monthStartDay, currentYear, currentMonth, todayStr])
+  }, [year, transactions, monthStartDay, currentYear, currentMonth, today])
 
   // 요약 카드: 완료된 가장 최근 회계 월
   const summaryMonth = useMemo(
-    () => monthData.find(md => md.to < todayStr) ?? monthData[0],
-    [monthData, todayStr]
+    () => monthData.find(md => md.to < today) ?? monthData[0],
+    [monthData, today]
   )
 
   function toggleMonth(m: number) {

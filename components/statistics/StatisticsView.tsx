@@ -8,12 +8,12 @@ import { PieChart, Pie, Cell, Tooltip, ResponsiveContainer } from 'recharts'
 import { getExpenseAmount } from '@/lib/finance'
 import { useStore } from '@/lib/store'
 import type { Transaction, Category } from '@/lib/types'
-import { getBudgetForMonth, getBudgetPace, isDirectBudget } from '@/lib/budget'
+import { getBudgetSummary, getBudgetPace } from '@/lib/budget'
 import { categoryColor } from '@/lib/colors'
 import { formatAmount } from '@/lib/utils'
 import CatIcon from '@/components/ui/CatIcon'
 import BudgetTodayMarker from '@/components/ui/BudgetTodayMarker'
-import { getDisplayMonth, getMonthStartDay, getMonthRange } from '@/lib/monthStart'
+import { getCurrentDisplayMonth, getMonthStartDay, getMonthRange } from '@/lib/monthStart'
 import { fetcher } from '@/lib/fetcher'
 
 type StatView = 'category' | 'budget' | 'content'
@@ -49,7 +49,7 @@ export default function StatisticsView() {
 
   useEffect(() => {
     const startDay = getMonthStartDay()
-    const displayMonth = getDisplayMonth(new Date(), startDay)
+    const displayMonth = getCurrentDisplayMonth(startDay)
     setMonthStartDay(startDay)
     setYear(displayMonth.year)
     setMonth(displayMonth.month)
@@ -64,26 +64,22 @@ export default function StatisticsView() {
     else setMonth(m => m + 1)
   }
 
+  const showYear = view === 'content' && contentPeriod === 'year'
   const txUrl = useMemo(() => {
-    if (monthStartDay === null) return null
+    if (monthStartDay === null || showYear) return null
     const { from, to } = getMonthRange(year, month, monthStartDay)
     return `/api/transactions?from=${from}&to=${to}`
-  }, [year, month, monthStartDay])
+  }, [year, month, monthStartDay, showYear])
 
   const yearlyUrl = useMemo(() => {
-    if (monthStartDay === null || contentPeriod !== 'year') return null
+    if (monthStartDay === null || !showYear) return null
     const { from } = getMonthRange(year, 1, monthStartDay)
     const { to } = getMonthRange(year, 12, monthStartDay)
     return `/api/transactions?from=${from}&to=${to}`
-  }, [year, monthStartDay, contentPeriod])
+  }, [year, monthStartDay, showYear])
 
   const { data: transactions = [], isLoading: loading } = useSWR<Transaction[]>(txUrl, fetcher)
   const { data: yearlyTransactions = [], isLoading: yearlyLoading } = useSWR<Transaction[]>(yearlyUrl, fetcher)
-
-  const expenseCategories = useMemo(
-    () => categories.filter(c => c.type === 'expense' && c.visible).sort((a, b) => a.order - b.order),
-    [categories]
-  )
 
   const totalIncome = useMemo(
     () => transactions.filter(t => t.type === 'income').reduce((s, t) => s + t.amount, 0),
@@ -119,65 +115,28 @@ export default function StatisticsView() {
   }, [transactions, categories, categoryType, totalIncome, totalExpense])
 
   // 예산 뷰
-  const budgetStats = useMemo(() => {
-    // 예산 비대상(경조사 등 불규칙 지출)은 예산 뷰에서 제외 (REPORT_SPEC §5d / SCHEMA Budget).
-    return expenseCategories.filter(cat => !cat.budget_excluded).map(cat => {
-      const budget = getBudgetForMonth(budgets, cat.id, year, month)
-      const spent = transactions
-        .filter(t => t.type === 'expense' && t.category_id === cat.id)
-        .reduce((s, t) => s + t.amount, 0)
-      const isDirect = isDirectBudget(budgets, cat.id, year, month)
-      return { cat, budget, spent, isDirect, pct: budget > 0 ? Math.min((spent / budget) * 100, 100) : 0, over: budget > 0 && spent > budget }
-    })
-  }, [expenseCategories, budgets, transactions, year, month])
-
-  const totalBudget = budgetStats.reduce((s, b) => s + b.budget, 0)
-  // 분자 = 예산 비대상 제외 지출(budgetStats는 이미 비대상 필터됨). 분모 totalBudget과 모집단 일치 (REPORT_SPEC §5d).
-  const trackedExpense = budgetStats.reduce((s, b) => s + b.spent, 0)
-  const budgetPct = totalBudget > 0 ? Math.min((trackedExpense / totalBudget) * 100, 100) : 0
+  const { rows: budgetStats, totalBudget, trackedExpense } = useMemo(() => {
+    const summary = getBudgetSummary(categories, budgets, transactions, year, month)
+    summary.rows.sort((a, b) => a.cat.order - b.cat.order)
+    return summary
+  }, [categories, budgets, transactions, year, month])
   const budgetPace = monthStartDay === null ? null : getBudgetPace(totalBudget, trackedExpense, year, month, monthStartDay)
 
   // 내용별 집계
   const contentStats = useMemo(() => {
+    if (view !== 'content') return []
     const sourceTransactions = contentPeriod === 'year' ? yearlyTransactions : transactions
-    const filtered = sourceTransactions.filter(t => t.type === contentType)
-    let grouped: Record<string, { key: string; label: string; transactions: Transaction[] }>
-
-    if (contentPeriod === 'month') {
-      const map: Record<string, Transaction[]> = {}
-      for (const t of filtered) {
-        const key = t.content || '(내용 없음)'
-        if (!map[key]) map[key] = []
-        map[key].push(t)
-      }
-      grouped = Object.fromEntries(
-        Object.entries(map).map(([k, txs]) => [k, { key: k, label: k, transactions: txs }])
-      )
-    } else if (contentPeriod === 'week') {
-      const map: Record<string, { label: string; transactions: Transaction[] }> = {}
-      for (const t of filtered) {
-        const key = weekOfMonth(t.date)
-        if (!map[key]) map[key] = { label: key, transactions: [] }
-        map[key].transactions.push(t)
-      }
-      grouped = Object.fromEntries(Object.entries(map).map(([k, v]) => [k, { key: k, ...v }]))
-    } else {
-      // year
-      const map: Record<string, Transaction[]> = {}
-      for (const t of filtered) {
-        const key = t.content || '(내용 없음)'
-        if (!map[key]) map[key] = []
-        map[key].push(t)
-      }
-      grouped = Object.fromEntries(
-        Object.entries(map).map(([k, txs]) => [k, { key: k, label: k, transactions: txs }])
-      )
+    const groups = new Map<string, { label: string; count: number; total: number }>()
+    for (const tx of sourceTransactions) {
+      if (tx.type !== contentType) continue
+      const label = contentPeriod === 'week' ? weekOfMonth(tx.date) : tx.content || '(내용 없음)'
+      const group = groups.get(label) ?? { label, count: 0, total: 0 }
+      group.count++
+      group.total += tx.amount
+      groups.set(label, group)
     }
-
-    return Object.values(grouped)
-      .map(g => ({ label: g.label, count: g.transactions.length, total: g.transactions.reduce((s, t) => s + t.amount, 0) }))
-      .sort((a, b) => b.total - a.total)
-  }, [transactions, yearlyTransactions, contentType, contentPeriod])
+    return [...groups.values()].sort((a, b) => b.total - a.total)
+  }, [view, transactions, yearlyTransactions, contentType, contentPeriod])
 
   if (!ready || monthStartDay === null) return null
 
@@ -216,7 +175,7 @@ export default function StatisticsView() {
       </div>
 
       <div className="max-w-2xl mx-auto pb-24">
-        {loading || (contentPeriod === 'year' && yearlyLoading) ? (
+        {loading || yearlyLoading ? (
           <div className="flex justify-center py-16 text-[var(--color-text-sub)] text-sm">
             불러오는 중…
           </div>
@@ -232,10 +191,11 @@ export default function StatisticsView() {
             )}
             {view === 'budget' && (
               <BudgetView
+                settingsUrl={`/statistics/budget-settings?year=${year}&month=${month}`}
                 stats={budgetStats}
-                total={totalExpense}
+                total={trackedExpense}
                 totalBudget={totalBudget}
-                budgetPct={budgetPct}
+                budgetPct={budgetPace?.spendPct ?? 0}
                 pace={budgetPace}
               />
             )}
@@ -373,8 +333,9 @@ interface BudgetStat {
 }
 
 function BudgetView({
-  stats, total, totalBudget, budgetPct, pace,
+  settingsUrl, stats, total, totalBudget, budgetPct, pace,
 }: {
+  settingsUrl: string
   stats: BudgetStat[]
   total: number
   totalBudget: number
@@ -386,7 +347,7 @@ function BudgetView({
       <div className="flex flex-col items-center justify-center py-16 gap-3 text-[var(--color-text-sub)]">
         <p className="text-[15px] text-center">예산을 설정하면 지출 현황을 비교할 수 있습니다</p>
         <Link
-          href="/statistics/budget-settings"
+          href={settingsUrl}
           className="px-5 py-2 rounded-xl text-[14px] font-semibold text-[var(--color-primary)] border border-[var(--color-primary)]"
         >
           예산 설정
@@ -410,7 +371,7 @@ function BudgetView({
           <div className="h-2 bg-[var(--color-surface-sub)] rounded-full overflow-hidden">
             <div
               className="h-full rounded-full transition-all"
-              style={{ width: `${budgetPct}%`, backgroundColor: budgetPct >= 100 ? 'var(--color-expense)' : pace?.isCurrentPeriod && pace.spendPct > pace.dayPct + 5 ? 'var(--color-warning)' : 'var(--color-primary)' }}
+              style={{ width: `${Math.min(budgetPct, 100)}%`, backgroundColor: budgetPct >= 100 ? 'var(--color-expense)' : pace?.isCurrentPeriod && pace.spendPct > pace.dayPct + 5 ? 'var(--color-warning)' : 'var(--color-primary)' }}
             />
           </div>
         </div>
@@ -436,14 +397,14 @@ function BudgetView({
               <div className="flex items-center gap-2">
                 <CatIcon icon={cat.icon || '📦'} id={cat.id} size={28} />
                 <span className="text-[14px] text-[var(--color-text)]">{cat.name}</span>
-                {!isDirect && (
+                {!isDirect && budget > 0 && (
                   <span className="text-[10px] text-[var(--color-text-placeholder)] bg-[var(--color-surface-sub)] px-1.5 py-0.5 rounded">
                     이전 달 기준
                   </span>
                 )}
               </div>
               <span className={`text-[12px] font-semibold tabular-nums ${over ? 'text-[var(--color-expense)]' : 'text-[var(--color-text-sub)]'}`}>
-                {over ? `초과 ${formatAmount(spent - budget)}원` : `잔여 ${formatAmount(budget - spent)}원`}
+                {budget === 0 ? '예산 없음' : over ? `초과 ${formatAmount(spent - budget)}원` : `잔여 ${formatAmount(budget - spent)}원`}
               </span>
             </div>
             <div className="relative">
