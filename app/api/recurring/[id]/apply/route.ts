@@ -8,7 +8,8 @@ export const dynamic = 'force-dynamic'
 
 export const POST = ownerApi(async (req: NextRequest, { params }: { params: Promise<{ id: string }> }) => {
   const { id } = await params
-  const body = await req.json()
+  const body = await req.json().catch(() => null)
+  if (!body || typeof body !== 'object' || Array.isArray(body)) fail('INVALID_INPUT', '반복 거래 적용 월을 확인해주세요.')
   const month = body.month
   const start = body.month_start_day ?? body.monthStartDay ?? 1
   const day = typeof start === 'string' ? Number(start) : start

@@ -3,7 +3,9 @@
 import { useTransactionDelete } from '@/components/transaction/useTransactionDelete'
 import { useLedgerRequest } from '@/lib/use-ledger-request'
 
-import { useState, useEffect, useMemo } from 'react'
+import { useState, useEffect } from 'react'
+import { formatWonInput, parseWonInput, wonInputProps } from '@/lib/won-input'
+import { appendDigit, evaluateAmount, type Op } from './transactionInput'
 import type { ReactNode } from 'react'
 import { Repeat, ChevronDown, ChevronRight } from 'lucide-react'
 import { transactionFields, validateFormTransaction } from '@/components/transaction/transactionFields'
@@ -18,7 +20,6 @@ import ConfirmDialog from '@/components/ui/ConfirmDialog'
 import AssetGroupPicker from '@/components/ui/AssetGroupPicker'
 
 type TxType = 'expense' | 'income' | 'transfer' | 'loan_repayment'
-type Op = '+' | '-' | '*' | '/'
 // 하단 스왑 패널: 활성 필드별로 키패드/분류 그리드/자산 그룹 중 하나를 보여준다. null이면 패널 숨김(텍스트·날짜 입력 중).
 type Panel = 'amount' | 'category' | 'asset' | 'from' | 'to' | null
 
@@ -28,25 +29,6 @@ const TYPE_LABELS: Record<TxType, string> = {
 const TYPES: TxType[] = ['income', 'expense', 'transfer', 'loan_repayment']
 
 const OP_SYMBOL: Record<Op, string> = { '+': '+', '-': '−', '*': '×', '/': '÷' }
-
-function applyOp(a: number, op: Op, b: number): number {
-  switch (op) {
-    case '+': return a + b
-    case '-': return a - b
-    case '*': return a * b
-    case '/': return b === 0 ? a : a / b
-  }
-}
-
-function fmtInput(s: string): string {
-  const digits = s.replace(/\D/g, '')
-  if (!digits) return ''
-  return Number(digits).toLocaleString('ko-KR')
-}
-
-function parseInput(s: string): number {
-  return parseInt(s.replace(/,/g, ''), 10) || 0
-}
 
 function withSelectedAssets<T extends { id: string }>(base: T[], all: T[], selectedIds: string[]): T[] {
   const map = new Map(base.map(asset => [asset.id, asset]))
@@ -81,8 +63,7 @@ function fmtKorean(n: number): string {
 interface Props {
   open: boolean
   onClose: () => void
-  onSaved?: () => void
-  onRecurringApplied?: () => void
+  recurringList: RecurringTransaction[]
   mode?: 'new' | 'edit'
   initial?: Transaction
   transactionId?: string
@@ -94,9 +75,9 @@ function isSheetTxType(type: string): type is TxType {
   return type === 'expense' || type === 'income' || type === 'transfer' || type === 'loan_repayment'
 }
 
-export default function AddTransactionSheet({ open, onClose, onSaved, onRecurringApplied, mode = 'new', initial, transactionId, defaultDate }: Props) {
+export default function AddTransactionSheet({ open, onClose, recurringList, mode = 'new', initial, transactionId, defaultDate }: Props) {
   const ledgerRequest = useLedgerRequest()
-  const { categories, assets, refreshAssets } = useStore()
+  const { categories, assets, transactionsChanged } = useStore()
 
   const [type, setType] = useState<TxType>('expense')
   // 계산기 상태: digits=현재 입력 중 숫자, acc=누산값, op=대기 연산자
@@ -115,25 +96,14 @@ export default function AddTransactionSheet({ open, onClose, onSaved, onRecurrin
   const [saveError, setSaveError] = useState('')
   const [panel, setPanel] = useState<Panel>('amount')
   const { openDelete, dialogProps } = useTransactionDelete(() => {
-    refreshAssets()
-    onSaved?.()
+    transactionsChanged()
     onClose()
   })
   const busy = saving || dialogProps.open
-  const [recurringList, setRecurringList] = useState<RecurringTransaction[]>([])
   const [selectedRecurringId, setSelectedRecurringId] = useState('')
 
-  // 평가된 금액: op가 대기 중이면 누산값과 현재 입력을 계산, 아니면 현재 입력값
-  const amount = useMemo(() => {
-    const cur = digits === '' ? null : parseInt(digits, 10)
-    let val: number
-    if (op !== null && acc !== null) {
-      val = cur === null ? acc : applyOp(acc, op, cur)
-    } else {
-      val = cur ?? 0
-    }
-    return Math.max(0, Math.round(val))
-  }, [digits, acc, op])
+  const calculation = evaluateAmount(digits, acc, op)
+  const { amount } = calculation
 
   const selectableAssets = assets
   const loanAssets = selectableAssets.filter(a => a.group_type === 'loan')
@@ -147,6 +117,13 @@ export default function AddTransactionSheet({ open, onClose, onSaved, onRecurrin
   const showCategory = type === 'expense' || type === 'income'
   const showFromTo = type === 'transfer' || type === 'loan_repayment'
 
+  const fee = showFromTo ? parseWonInput(feeStr) : 0
+  const inputError = calculation.error || (
+    fee === null ? '수수료와 이자는 0 이상 100조 원 이하의 정수로 입력해주세요.' :
+    type === 'loan_repayment' && amount > 0 && fee > amount ? '이자는 상환 금액을 초과할 수 없습니다.' :
+    op && digits && calculation.value > 0 && !Number.isInteger(calculation.value) ? '원 단위로 반올림하려면 = 버튼을 눌러주세요.' : ''
+  )
+
   const fields = transactionFields({
     type,
     amount,
@@ -154,9 +131,10 @@ export default function AddTransactionSheet({ open, onClose, onSaved, onRecurrin
     asset_id: assetId,
     from_asset_id: fromAssetId,
     to_asset_id: toAssetId,
-    fee: parseInput(feeStr),
+    fee: fee ?? 0,
   })
-  const isValid = validateFormTransaction(fields, date, assets, categories, mode === 'edit' ? initial : undefined) === null
+  const isValid = calculation.canSave && fee !== null &&
+    validateFormTransaction(fields, date, assets, categories, mode === 'edit' ? initial : undefined) === null
 
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => {
@@ -194,16 +172,6 @@ export default function AddTransactionSheet({ open, onClose, onSaved, onRecurrin
     setSaving(false)
     setSaveError('')
   }, [open])
-
-  useEffect(() => {
-    if (!open || mode !== 'new') return
-    ledgerRequest('/api/recurring')
-      .then(r => r.ok ? r.json() : [])
-      .then((data: RecurringTransaction[]) => {
-        setRecurringList(Array.isArray(data) ? data.filter(r => r.enabled && isSheetTxType(r.type)) : [])
-      })
-      .catch(() => setRecurringList([]))
-  }, [open, mode])
 
   useEffect(() => {
     if (!open) return
@@ -251,42 +219,30 @@ export default function AddTransactionSheet({ open, onClose, onSaved, onRecurrin
 
   // ── 계산기 키패드 핸들러 ──
   function onDigitPress(d: string) {
-    setDigits(prev => {
-      if (prev.length >= 9) return prev
-      if (prev === '' && d === '0') return prev
-      return prev + d
-    })
+    setDigits(prev => appendDigit(prev, d))
   }
 
   function onOpPress(nextOp: Op) {
+    if (calculation.error) return
     if (digits === '') {
-      // 입력 없이 연산자만 → 누산값이 있으면 대기 연산자만 교체
       if (acc !== null) setOp(nextOp)
       return
     }
-    const cur = parseInt(digits, 10)
-    if (acc === null || op === null) {
-      setAcc(cur)
-    } else {
-      setAcc(applyOp(acc, op, cur))
-    }
+    setAcc(calculation.value)
     setOp(nextOp)
     setDigits('')
   }
 
   function onEquals() {
-    if (op === null || acc === null || digits === '') return
-    const result = Math.max(0, Math.round(applyOp(acc, op, parseInt(digits, 10))))
-    setAcc(null)
-    setOp(null)
-    setDigits(String(result))
+    if (op === null || digits === '' || calculation.error) return
+    resetCalc(String(amount))
   }
 
   function onBackspace() {
     if (digits !== '') {
       setDigits(prev => prev.slice(0, -1))
     } else if (op !== null) {
-      setOp(null)
+      resetCalc(acc !== null && Number.isInteger(acc) && acc >= 0 ? String(acc) : '')
     }
   }
 
@@ -315,9 +271,7 @@ export default function AddTransactionSheet({ open, onClose, onSaved, onRecurrin
         body: JSON.stringify(payload),
       })
       if (res.ok) {
-        refreshAssets()
-        if (fromTemplate) onRecurringApplied?.()
-        onSaved?.()
+        transactionsChanged({ recurring: !!fromTemplate })
         if (continueAdding) {
           resetCalc('')
           setFeeStr('')
@@ -348,10 +302,10 @@ export default function AddTransactionSheet({ open, onClose, onSaved, onRecurrin
 
   // 진행 중 수식 힌트 (예: "12,000 + 3,000")
   const exprHint = op !== null && acc !== null
-    ? `${acc.toLocaleString('ko-KR')} ${OP_SYMBOL[op]}${digits ? ' ' + parseInt(digits, 10).toLocaleString('ko-KR') : ''}`
-    : ''
+    ? `${acc.toLocaleString('ko-KR')} ${OP_SYMBOL[op]}${digits ? ' ' + formatWonInput(digits) : ''}`
+    : calculation.error ? digits : ''
 
-  const recurringOptions = recurringList.filter(r => isSheetTxType(r.type))
+  const recurringOptions = recurringList.filter(r => r.enabled && isSheetTxType(r.type))
 
   const selectedCat = currentCats.find(c => c.id === catId)
   const assetById = (id: string) => assets.find(a => a.id === id)
@@ -422,7 +376,7 @@ export default function AddTransactionSheet({ open, onClose, onSaved, onRecurrin
           </div>
         </div>
 
-        {saveError && <p role="alert" className="px-4 pb-2 text-sm text-[var(--color-expense)]">{saveError}</p>}
+        {(inputError || saveError) && <p role="alert" className="px-4 pb-2 text-sm text-[var(--color-expense)]">{inputError || saveError}</p>}
         {/* Type tabs */}
         <div className="shrink-0 mx-4 mb-2">
           <div className="grid grid-cols-4 p-[3px] bg-[var(--color-surface-sub)] rounded-xl">
@@ -476,7 +430,7 @@ export default function AddTransactionSheet({ open, onClose, onSaved, onRecurrin
             {/* 금액 */}
             <FieldRow label="금액" active={panel === 'amount'} onClick={() => setPanel('amount')}>
               <span className="tabular-nums font-semibold" style={{ color: amount > 0 ? toneColor : 'var(--color-text-sub)' }}>
-                {formatAmount(amount)}원
+                {calculation.error ? '—' : formatAmount(amount)}원
               </span>
             </FieldRow>
 
@@ -524,15 +478,14 @@ export default function AddTransactionSheet({ open, onClose, onSaved, onRecurrin
             )}
 
             {showFromTo && (
-              <div className="flex items-center gap-3 py-3">
+              <div className="flex items-center gap-3 py-3" onFocus={() => setPanel(null)}>
                 <span className="w-[68px] shrink-0 text-[13px] font-medium text-[var(--color-text-sub)]">{type === 'loan_repayment' ? '이자' : '수수료'} (선택)</span>
                 <input
                   type="text"
                   inputMode="numeric"
                   aria-label={type === 'loan_repayment' ? '이자' : '수수료'}
-                  value={feeStr}
-                  onChange={e => setFeeStr(fmtInput(e.target.value))}
-                  onFocus={() => setPanel(null)}
+                  {...wonInputProps(feeStr, setFeeStr)}
+                  aria-invalid={fee === null}
                   placeholder="0"
                   className="tds-field !py-2 !text-[16px] text-right flex-1"
                 />
@@ -596,9 +549,9 @@ export default function AddTransactionSheet({ open, onClose, onSaved, onRecurrin
           >
             {/* 키패드 헤더: 평가 결과 + 수식 힌트 */}
             <div className="flex items-end justify-between px-1 pb-2">
-              <span className="text-[12px] text-[var(--color-text-sub)] tabular-nums">{exprHint || (amount > 0 ? fmtKorean(amount) : '')}</span>
-              <span className="tabular-nums font-bold leading-none" style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 26, color: toneColor }}>
-                {formatAmount(amount)}<span className="ml-0.5 text-[15px] font-semibold text-[var(--color-text-sub)]">원</span>
+              <span className="min-w-0 truncate text-[12px] text-[var(--color-text-sub)] tabular-nums">{exprHint || (amount > 0 ? fmtKorean(amount) : '')}</span>
+              <span className="tabular-nums font-bold leading-none" style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: amount >= 1e11 ? 18 : 26, color: toneColor }}>
+                {calculation.error ? '—' : formatAmount(amount)}<span className="ml-0.5 text-[15px] font-semibold text-[var(--color-text-sub)]">원</span>
               </span>
             </div>
 
@@ -620,7 +573,7 @@ export default function AddTransactionSheet({ open, onClose, onSaved, onRecurrin
               <KeyBtn onClick={() => onDigitPress('0')} span2>0</KeyBtn>
               <button
                 onClick={() => (op !== null ? onEquals() : submit(false))}
-                disabled={!isValid || saving}
+                disabled={saving || (op !== null ? !digits || !!calculation.error : !isValid)}
                 className="h-12 rounded-xl text-white text-[15px] font-semibold flex items-center justify-center gap-1 disabled:opacity-50 active:opacity-80 transition-opacity"
                 style={{ gridColumn: 'span 2', background: toneColor }}
               >

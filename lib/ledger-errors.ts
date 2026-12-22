@@ -1,3 +1,4 @@
+import { MAX_WON } from './won-input'
 import { todayStr as koreaToday } from './utils'
 
 export { koreaToday }
@@ -47,12 +48,12 @@ export function money(value: unknown, field: string, min = 0): number {
   if (
     !Number.isSafeInteger(value) ||
     Number(value) < min ||
-    Math.abs(Number(value)) > 100_000_000_000_000
+    Math.abs(Number(value)) > MAX_WON
   )
     fail('INVALID_AMOUNT', field + ': 범위 내 정수 원화 금액이 필요합니다.', {
       field,
       minimum: min,
-      maximum: 100_000_000_000_000,
+      maximum: MAX_WON,
     })
   return Number(value)
 }

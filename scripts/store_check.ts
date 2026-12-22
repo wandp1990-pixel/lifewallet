@@ -1,8 +1,21 @@
 import assert from 'node:assert/strict'
 import { setTimeout as delay } from 'node:timers/promises'
+import { affectedLedgerQuery } from '../lib/ledger-cache'
+import { formatNetFlow } from '../lib/utils'
 import { createStoreLoader, type StoreState } from '../lib/store-load'
 
 async function main() {
+  assert.deepEqual([-1000, 0, 1000].map(formatNetFlow), ['-1,000원', '0원', '+1,000원'])
+  const affected = (key: unknown) => affectedLedgerQuery(key, { transactions: true })
+  for (const key of ['/api/transactions?from=2025-01-01&to=2025-12-31', '/api/transactions/detail',
+    '/api/report?year=2025&month=1', ['asset-history', 'bank', '', 0]]) assert.ok(affected(key))
+  for (const key of ['/api/recurring', '/api/report/ai?year=2025&month=1', '/api/memos', undefined, ['other']]) {
+    assert.equal(affected(key), false)
+  }
+  assert.ok(affectedLedgerQuery('/api/recurring', { recurring: true }))
+  assert.ok(affectedLedgerQuery('/api/report?year=2025&month=1', {}))
+  assert.equal(affectedLedgerQuery('/api/transactions?asset_id=bank', { recurring: true }), false)
+
   const calls: string[] = []
   const state: Partial<StoreState> = {}
   let unavailable = new Set(['/api/budget', '/api/memos'])
@@ -15,10 +28,11 @@ async function main() {
   await loader.refresh()
   assert.equal(state.ready, true)
   assert.deepEqual(state.failedLoads, ['budgets', 'memos'])
-  assert.equal(calls.length, 7)
+  assert.equal(calls.length, 6)
+  assert.ok(calls.every(url => !url.startsWith('/api/transactions')))
   unavailable = new Set()
   await delay(15)
-  assert.deepEqual(calls.slice(7), ['/api/budget', '/api/memos'])
+  assert.deepEqual(calls.slice(6), ['/api/budget', '/api/memos'])
   assert.deepEqual(state.failedLoads, [])
   const previous = state.memos
   unavailable.add('/api/memos')

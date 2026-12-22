@@ -7,7 +7,7 @@ import SideNav from './SideNav'
 import BottomNav from './BottomNav'
 
 const collections: Record<StoreKey, string> = {
-  transactions: '거래', categories: '카테고리', budgets: '예산', assets: '자산',
+  categories: '카테고리', budgets: '예산', assets: '자산',
   savingsGoals: '저축 목표', wishlist: '위시리스트', memos: '메모',
 }
 

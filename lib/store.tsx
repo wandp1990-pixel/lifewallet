@@ -1,14 +1,15 @@
 'use client'
 
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
+import { useSWRConfig } from 'swr'
+import { affectedLedgerQuery, type LedgerChange } from './ledger-cache'
 import { createStoreLoader, type StoreKey, type StoreState } from './store-load'
 import { applyBudgetChanges, type BudgetChange } from './budget'
-import type { Transaction, Category, Asset, SavingsGoal, WishlistItem, Memo } from './types'
+import type { Category, Asset, SavingsGoal, WishlistItem, Memo } from './types'
 
 interface StoreActions {
-  addTransaction: (t: Transaction) => void
-  updateTransaction: (t: Transaction) => void
-  deleteTransaction: (id: string) => void
+  transactionsChanged: (options?: { recurring?: boolean }) => void
+  recurringChanged: () => void
 
   addAsset: (a: Asset) => void
   updateAsset: (a: Asset) => void
@@ -34,7 +35,6 @@ interface StoreActions {
   updateMemo: (m: Memo) => void
   deleteMemo: (id: string) => void
 
-  refreshAssets: () => void
   refresh: () => Promise<void>
 }
 
@@ -60,7 +60,6 @@ async function fetchJson(url: string, retries = 2): Promise<unknown[]> {
 
 export function StoreProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<StoreState>({
-    transactions: [],
     categories: [],
     assets: [],
     budgets: [],
@@ -74,48 +73,49 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [loader] = useState(() => createStoreLoader(fetchJson, patch => {
     setState(previous => ({ ...previous, ...patch }))
   }))
+  const { mutate } = useSWRConfig()
   const { refresh, refreshAssets } = loader
   useEffect(() => {
     void refresh()
     return loader.dispose
   }, [loader, refresh])
 
-  function change(keys: StoreKey[], update: (s: StoreState) => StoreState) {
+  function invalidate(impact: LedgerChange) {
+    // Clearing a cached result also cancels deduplication of a pre-save read.
+    // Only mounted queries refetch now. Others load on their next visit.
+    void mutate(key => affectedLedgerQuery(key, impact), undefined, { revalidate: true })
+  }
+
+  function change(keys: StoreKey[], update: (s: StoreState) => StoreState, impact: LedgerChange = {}) {
     setState(update)
     loader.changed(keys)
+    if (keys.some(key => key !== 'memos')) invalidate(impact)
   }
 
   const actions: StoreActions = {
-    addTransaction: (t) => { change(['transactions'], s => ({ ...s, transactions: [t, ...s.transactions] })); refreshAssets() },
-    updateTransaction: (t) => { change(['transactions'], s => ({ ...s, transactions: s.transactions.map(x => x.id === t.id ? t : x) })); refreshAssets() },
-    deleteTransaction: (id) => { change(['transactions'], s => ({ ...s, transactions: s.transactions.filter(x => x.id !== id) })); refreshAssets() },
+    transactionsChanged: options => {
+      void refreshAssets()
+      invalidate({ transactions: true, recurring: options?.recurring })
+    },
+    recurringChanged: () => invalidate({ recurring: true }),
 
     addAsset: (a) => change(['assets'], s => ({ ...s, assets: [...s.assets, a] })),
-    updateAsset: (a) => change(['assets'], s => ({ ...s, assets: s.assets.map(x => x.id === a.id ? a : x) })),
-    deleteAsset: (id) => change(['assets', 'transactions', 'categories', 'savingsGoals'], s => ({
+    updateAsset: (a) => change(['assets'], s => ({ ...s, assets: s.assets.map(x => x.id === a.id ? a : x) }), { transactions: true }),
+    deleteAsset: (id) => change(['assets', 'categories', 'savingsGoals'], s => ({
       ...s,
       assets: s.assets.filter(x => x.id !== id),
-      transactions: s.transactions.map(t => ({
-        ...t,
-        asset_id: t.asset_id === id ? '' : t.asset_id,
-        from_asset_id: t.from_asset_id === id ? '' : t.from_asset_id,
-        to_asset_id: t.to_asset_id === id ? '' : t.to_asset_id,
-      })),
       categories: s.categories.map(c => c.default_asset_id === id ? { ...c, default_asset_id: '' } : c),
       savingsGoals: s.savingsGoals.map(g => g.asset_id === id ? { ...g, asset_id: '' } : g),
-    })),
+    }), { transactions: true, recurring: true }),
     reorderAssets: (assets) => change(['assets'], s => ({ ...s, assets })),
 
     addCategory: (c) => change(['categories'], s => ({ ...s, categories: [...s.categories, c] })),
     updateCategory: (c) => change(['categories'], s => ({ ...s, categories: s.categories.map(x => x.id === c.id ? c : x) })),
     deleteCategory: (id) => change(['categories'], s => ({ ...s, categories: s.categories.filter(x => x.id !== id) })),
-    applyCategorySettings: (categories, deletedIds) => change(deletedIds.length ? ['categories', 'transactions'] : ['categories'], s => ({
-      ...s,
-      categories,
-      transactions: deletedIds.length
-        ? s.transactions.map(t => deletedIds.includes(t.category_id) ? { ...t, category_id: '' } : t)
-        : s.transactions,
-    })),
+    applyCategorySettings: (categories, deletedIds) => change(
+      ['categories'], s => ({ ...s, categories }),
+      { transactions: !!deletedIds.length, recurring: !!deletedIds.length },
+    ),
 
     updateBudgets: (year, month, changes) => change(['budgets'], s => ({
       ...s,
@@ -134,7 +134,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     updateMemo: (m) => change(['memos'], s => ({ ...s, memos: s.memos.map(x => x.id === m.id ? m : x) })),
     deleteMemo: (id) => change(['memos'], s => ({ ...s, memos: s.memos.filter(x => x.id !== id) })),
 
-    refreshAssets,
     refresh,
   }
 

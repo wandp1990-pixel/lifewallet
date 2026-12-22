@@ -38,7 +38,7 @@ const TABS: { id: ViewType; label: string }[] = [
 ]
 
 export default function LedgerPage() {
-  const { categories, assets, memos, refreshAssets } = useStore()
+  const { categories, assets, memos, transactionsChanged } = useStore()
 
   const now = new Date()
   const [year, setYear] = useState(now.getFullYear())
@@ -97,9 +97,9 @@ export default function LedgerPage() {
 
   const { data: transactions = [], isLoading: loading, error: txError, mutate: mutateTx } = useSWR<Transaction[]>(txUrl, fetcher)
   const { data: yearlyTransactions = [], isLoading: yearlyLoading, error: yearlyError, mutate: mutateYear } = useSWR<Transaction[]>(yearlyUrl, fetcher)
-  const { data: recurringRaw, mutate: mutateRecurring } = useSWR<RecurringTransaction[]>('/api/recurring', fetcher)
+  const { data: recurringRaw, error: recurringError, mutate: mutateRecurring } = useSWR<RecurringTransaction[]>('/api/recurring', fetcher)
   const loadError = view === 'monthly' ? yearlyError : txError
-  const recurringList = recurringRaw ?? []
+  const recurringList = !recurringError && Array.isArray(recurringRaw) ? recurringRaw : []
 
   const todayKey = todayStr()
   const currentDisplayMonth = getCurrentDisplayMonth(monthStartDay ?? 1, todayKey)
@@ -116,7 +116,7 @@ export default function LedgerPage() {
     setApplyError('')
     setApplyingId(r.id)
     try {
-      const res = await fetch(`/api/recurring/${r.id}/apply`, {
+      const res = await fetch(`/api/recurring/${encodeURIComponent(r.id)}/apply`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ month: currentMonthKey, month_start_day: monthStartDay ?? 1 }),
@@ -126,9 +126,7 @@ export default function LedgerPage() {
         setApplyError(result.error || '반복 거래를 적용하지 못했습니다.')
         return
       }
-      refreshAssets()
-      // Re-read after a retry or month navigation instead of prepending a stale transaction.
-      await Promise.all([mutateTx(), mutateRecurring()])
+      transactionsChanged({ recurring: true })
     } catch {
       setApplyError('적용 결과를 확인하지 못했습니다. 목록을 새로고침해주세요.')
     } finally {
@@ -171,9 +169,8 @@ export default function LedgerPage() {
     setCategoryFilter('')
   }
 
-  function handleDelete(id: string) {
-    refreshAssets()
-    mutateTx((data) => data?.filter(t => t.id !== id) ?? [], { revalidate: false })
+  function handleDelete() {
+    transactionsChanged()
   }
 
   const filterableAssets = assets.filter(a => usedAssets.has(a.id) || a.id === assetFilter)
@@ -395,6 +392,12 @@ export default function LedgerPage() {
           </div>
         )}
 
+        {view === 'list' && recurringError && (
+          <div role="alert" className="mx-4 mb-2 text-sm text-[var(--color-text-sub)]">
+            반복 거래를 불러오지 못했습니다.
+            <button className="ml-2 text-[var(--color-primary)]" onClick={() => mutateRecurring()}>다시 시도</button>
+          </div>
+        )}
         {/* 반복 거래 배너 */}
         {view === 'list' && !txError && !isFiltering && isCurrentMonth && pendingRecurring.length > 0 && (
           <div className="mx-4 mt-0 mb-2 rounded-2xl border border-[var(--color-primary)] bg-[var(--color-primary)]/5 p-3 space-y-2">
@@ -513,8 +516,7 @@ export default function LedgerPage() {
         transactionId={editSheetTx?.id}
         defaultDate={addDate}
         onClose={() => { setAddSheetOpen(false); setEditSheetTx(null); setAddDate(undefined) }}
-        onSaved={() => { setEditSheetTx(null); mutateTx() }}
-        onRecurringApplied={() => { mutateRecurring() }}
+        recurringList={recurringList}
       />
 
       <DayDetailSheet
