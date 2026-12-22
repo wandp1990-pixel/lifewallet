@@ -5,9 +5,10 @@ import useSWR from 'swr'
 import { useRouter } from 'next/navigation'
 import { ChevronLeft, ChevronRight, Plus, TrendingUp, TrendingDown, Wallet, PiggyBank } from 'lucide-react'
 import { useStore } from '@/lib/store'
-import { getBudgetForMonth } from '@/lib/budget'
-import { getDebtBalance, getExpenseAmount, getOutflowAmount, isDebtAssetType } from '@/lib/finance'
-import { formatAmount } from '@/lib/utils'
+import { getBudgetSummary } from '@/lib/budget'
+import { getManagedBalances, getOutflowAmount, isDebtAssetType } from '@/lib/finance'
+import { savingsProgress } from '@/lib/savings'
+import { formatAmount, formatBalance } from '@/lib/utils'
 import { getCurrentDisplayMonth, getMonthStartDay, getMonthRange } from '@/lib/monthStart'
 import { fetcher } from '@/lib/fetcher'
 import type { Transaction } from '@/lib/types'
@@ -57,7 +58,7 @@ export default function DashboardPage() {
     return `/api/transactions?from=${from}&to=${to}`
   }, [months6, monthStartDay, ready])
 
-  const { data: allTxs, isLoading } = useSWR<Transaction[]>(rangeKey, fetcher)
+  const { data: allTxs, isLoading, error, mutate } = useSWR<Transaction[]>(rangeKey, fetcher)
 
   // 조회 결과를 월별 버킷으로 분할 (index 0 = 가장 오래된 달 … 5 = 이번 달).
   const monthTxs = useMemo(() => {
@@ -75,35 +76,24 @@ export default function DashboardPage() {
   const loading = rangeKey !== null && !allTxs && isLoading
 
   function navMonth(dir: -1 | 1) {
-    setMonth(prev => {
-      let m = prev + dir
-      let y = year
-      if (m < 1) { m = 12; setYear(y - 1) }
-      else if (m > 12) { m = 1; setYear(y + 1) }
-      return m
-    })
+    const next = new Date(year, month - 1 + dir, 1)
+    setYear(next.getFullYear())
+    setMonth(next.getMonth() + 1)
   }
 
   const currentTxs = monthTxs[5]
-  const prevTxs = monthTxs[4]
-
-  const income = currentTxs.filter(t => t.type === 'income').reduce((s, t) => s + t.amount, 0)
-  // 소비 예산 소진율 분자: 예산 비대상(경조사 등 불규칙 지출) 카테고리 지출 제외 (REPORT_SPEC §5d / SCHEMA Budget).
-  const budgetExcludedIds = new Set(categories.filter(c => c.budget_excluded).map(c => c.id))
-  const spending = getExpenseAmount(currentTxs.filter(t => !budgetExcludedIds.has(t.category_id)))
-  const outflow = getOutflowAmount(currentTxs)
-  const prevIncome = prevTxs.filter(t => t.type === 'income').reduce((s, t) => s + t.amount, 0)
-  const prevExpense = getOutflowAmount(prevTxs)
-
-  const visibleAssets = assets.filter(a => a.visible)
-  const totalAssetValue = visibleAssets.filter(a => !isDebtAssetType(a.group_type)).reduce((s, a) => s + a.balance, 0)
-  const totalDebt = visibleAssets.filter(a => isDebtAssetType(a.group_type)).reduce((s, a) => s + getDebtBalance(a.balance), 0)
-  const managedBalance = totalAssetValue - totalDebt
-
-  const totalBudget = categories
-    .filter(c => c.type === 'expense' && c.visible && !c.budget_excluded)
-    .reduce((sum, cat) => sum + getBudgetForMonth(budgets, cat.id, year, month), 0)
-  const budgetPct = totalBudget > 0 ? Math.round((spending / totalBudget) * 100) : 0
+  const trendData = months6.map((m, i) => ({
+    label: `${m.month}월`,
+    income: monthTxs[i].reduce((sum, tx) => tx.type === 'income' ? sum + tx.amount : sum, 0),
+    expense: getOutflowAmount(monthTxs[i]),
+  }))
+  const { income, expense: outflow } = trendData[5]
+  const { income: prevIncome, expense: prevExpense } = trendData[4]
+  const { totalDebt, managedBalance } = getManagedBalances(assets)
+  const summary = useMemo(() => getBudgetSummary(categories, budgets, currentTxs, year, month),
+    [categories, budgets, currentTxs, year, month])
+  const { totalBudget, trackedExpense } = summary
+  const budgetPct = totalBudget > 0 ? Math.round(trackedExpense / totalBudget * 100) : 0
 
   const incomeChangePct = prevIncome > 0 ? Math.round(((income - prevIncome) / prevIncome) * 100) : null
   const expenseChangePct = prevExpense > 0 ? Math.round(((outflow - prevExpense) / prevExpense) * 100) : null
@@ -114,41 +104,29 @@ export default function DashboardPage() {
     return Math.round(((s - ps) / Math.abs(ps)) * 100)
   })()
 
-  const sparkIncomes = monthTxs.map((txs, i) => ({
-    value: txs.filter(t => t.type === 'income').reduce((s, t) => s + t.amount, 0),
-    isActive: i === 5,
-  }))
-  const sparkExpenses = monthTxs.map((txs, i) => ({
-    value: getOutflowAmount(txs),
-    isActive: i === 5,
-  }))
-  const sparkSavings = monthTxs.map((txs, i) => {
-    const inc = txs.filter(t => t.type === 'income').reduce((s, t) => s + t.amount, 0)
-    const exp = getOutflowAmount(txs)
-    return { value: inc - exp, isActive: i === 5 }
-  })
-  const sparkManagedBalance = monthTxs.map((_, i) => ({ value: managedBalance, isActive: i === 5 }))
-
-  const trendData = months6.map((m, i) => {
-    const txs = monthTxs[i]
-    return {
-      label: `${m.month}월`,
-      income: txs.filter(t => t.type === 'income').reduce((s, t) => s + t.amount, 0),
-      expense: getOutflowAmount(txs),
-    }
-  })
+  const sparkIncomes = trendData.map((row, i) => ({ value: row.income, isActive: i === 5 }))
+  const sparkExpenses = trendData.map((row, i) => ({ value: row.expense, isActive: i === 5 }))
+  const sparkSavings = trendData.map((row, i) => ({ value: row.income - row.expense, isActive: i === 5 }))
 
   const underTargetAssets = useMemo(
-    () => assets.filter(a => a.visible && a.target_balance_enabled && !isDebtAssetType(a.group_type) && a.balance < a.target_balance),
+    () => assets.filter(a => a.visible && a.target_balance_enabled && a.target_balance > 0 && !isDebtAssetType(a.group_type) && a.balance < a.target_balance),
     [assets]
   )
 
   const upcomingSavings = [...savingsGoals]
-    .filter(g => g.target_date)
-    .sort((a, b) => a.target_date.localeCompare(b.target_date))
+    .sort((a, b) => (a.target_date || '9999-12-31').localeCompare(b.target_date || '9999-12-31'))
     .slice(0, 3)
 
-  if (!ready || monthStartDay === null) {
+  if (error && !allTxs) {
+    return (
+      <div role="alert" className="p-6 text-center">
+        <p>대시보드 거래를 불러오지 못했습니다.</p>
+        <button className="mt-3 text-[var(--color-primary)]" onClick={() => mutate()}>다시 시도</button>
+      </div>
+    )
+  }
+
+  if (!ready || monthStartDay === null || loading) {
     return (
       <div className="flex items-center justify-center py-16 text-[var(--color-text-sub)]">
         <p className="text-sm">불러오는 중…</p>
@@ -186,21 +164,17 @@ export default function DashboardPage() {
         </div>
       </div>
 
-      {loading && (
-        <div className="text-center text-xs text-[var(--color-text-sub)] py-2">데이터 불러오는 중…</div>
-      )}
-
       {/* KPI 카드 4개 */}
       <div className="grid grid-cols-2 gap-3">
         <KpiCard
-          label="관리 잔액"
+          label="현재 관리 잔액"
           amount={managedBalance}
           badge={`관리 부채 ${formatAmount(totalDebt)}원`}
           icon={<Wallet size={18} />}
-          sparks={sparkManagedBalance}
+          amountColor={managedBalance < 0 ? 'text-[var(--color-expense)]' : undefined}
         />
         <KpiCard
-          label="이번 달 수입"
+          label={`${month}월 수입`}
           amount={income}
           badge={incomeChangePct !== null ? `${incomeChangePct >= 0 ? '↑' : '↓'}${Math.abs(incomeChangePct)}% 전월 대비` : undefined}
           badgePositive={incomeChangePct !== null && incomeChangePct > 0}
@@ -209,17 +183,21 @@ export default function DashboardPage() {
           amountColor="text-[var(--color-income)]"
         />
         <KpiCard
-          label="이번 달 지출"
+          label={`${month}월 지출`}
           amount={outflow}
-          badge={expenseChangePct !== null ? `${expenseChangePct >= 0 ? '↑' : '↓'}${Math.abs(expenseChangePct)}% 소비 예산 ${budgetPct}% 소진` : totalBudget > 0 ? `소비 예산 ${budgetPct}% 소진` : undefined}
+          badge={[
+            expenseChangePct !== null && `${expenseChangePct >= 0 ? '↑' : '↓'}${Math.abs(expenseChangePct)}% 전월 대비`,
+            totalBudget > 0 && `소비 예산 ${budgetPct}% 소진`,
+          ].filter(Boolean).join(' · ')}
           icon={<TrendingDown size={18} />}
           sparks={sparkExpenses}
           amountColor="text-[var(--color-expense)]"
         />
         <KpiCard
-          label="저축 가능액"
-          amount={Math.max(0, income - outflow)}
-          badge={savingsChangePct !== null ? `${savingsChangePct >= 0 ? '↑' : '↓'}${Math.abs(savingsChangePct)}% 지출률 ${income > 0 ? Math.round((outflow / income) * 100) : 0}%` : undefined}
+          label={income >= outflow ? '저축 가능액' : '수지 적자'}
+          amount={income - outflow}
+          amountColor={income < outflow ? 'text-[var(--color-expense)]' : undefined}
+          badge={savingsChangePct !== null ? `${savingsChangePct >= 0 ? '↑' : '↓'}${Math.abs(savingsChangePct)}% 전월 대비` : undefined}
           badgePositive={savingsChangePct !== null && savingsChangePct > 0}
           icon={<PiggyBank size={18} />}
           sparks={sparkSavings}
@@ -233,7 +211,7 @@ export default function DashboardPage() {
       <CategoryChart transactions={currentTxs} categories={categories} yearMonth={yearMonthLabel} />
 
       {/* 예산 진행 */}
-      <BudgetProgress transactions={currentTxs} categories={categories} budgets={budgets} year={year} month={month} monthStartDay={monthStartDay} />
+      <BudgetProgress summary={summary} year={year} month={month} monthStartDay={monthStartDay} />
 
       {/* 최근 내역 */}
       <RecentList transactions={currentTxs} categories={categories} assets={assets} />
@@ -251,7 +229,7 @@ export default function DashboardPage() {
           <div className="space-y-2">
             {underTargetAssets.map(a => {
               const shortfall = a.target_balance - a.balance
-              const pct = Math.round((a.balance / a.target_balance) * 100)
+              const pct = savingsProgress(a.balance, a.target_balance)
               return (
                 <div key={a.id}>
                   <div className="flex items-center justify-between mb-1">
@@ -268,7 +246,7 @@ export default function DashboardPage() {
                       />
                     </div>
                     <span className="shrink-0 text-[11px] text-[var(--color-text-sub)] tabular-nums">
-                      {formatAmount(a.balance)} / {formatAmount(a.target_balance)}원
+                      {formatBalance(a.balance)} / {formatAmount(a.target_balance)}원
                     </span>
                   </div>
                 </div>
@@ -281,7 +259,7 @@ export default function DashboardPage() {
       {/* 저축 목표 */}
       <div className="bg-[var(--color-surface)] border border-[var(--color-border)] rounded-2xl p-4">
         <div className="flex items-center justify-between mb-3">
-          <p className="text-sm font-semibold text-[var(--color-text)]">이번 달 목표</p>
+          <p className="text-sm font-semibold text-[var(--color-text)]">저축 목표</p>
           {savingsGoals.length > 0 && (
             <Link href="/savings" className="text-xs text-[var(--color-primary)]">목표 관리 →</Link>
           )}
@@ -296,7 +274,7 @@ export default function DashboardPage() {
         ) : (
           <div className="space-y-3">
             {upcomingSavings.map(goal => {
-              const pct = goal.target_amount > 0 ? Math.min(100, Math.round((goal.current_amount / goal.target_amount) * 100)) : 0
+              const pct = savingsProgress(goal.current_amount, goal.target_amount)
               return (
                 <div key={goal.id} className="space-y-1.5">
                   <div className="flex justify-between text-sm">
@@ -310,21 +288,14 @@ export default function DashboardPage() {
               )
             })}
             {savingsGoals.length > 3 && (
-              <p className="text-xs text-[var(--color-text-sub)] text-center">+{savingsGoals.length - 3}개 더 보기</p>
+              <Link href="/savings" className="block text-xs text-[var(--color-primary)] text-center">+{savingsGoals.length - 3}개 더 보기</Link>
             )}
           </div>
         )}
       </div>
 
       {/* 인사이트 */}
-      <MonthlyInsights
-        transactions={currentTxs}
-        prevTransactions={prevTxs}
-        categories={categories}
-        budgets={budgets}
-        year={year}
-        month={month}
-      />
+      <MonthlyInsights income={income} outflow={outflow} prevIncome={prevIncome} prevOutflow={prevExpense} summary={summary} />
     </div>
   )
 }

@@ -3,20 +3,17 @@
 import { getBudgetSummary, getBudgetPace } from '@/lib/budget'
 import { categoryColor } from '@/lib/colors'
 import { formatAmount } from '@/lib/utils'
-import type { Transaction, Category, Budget } from '@/lib/types'
 import BudgetTodayMarker from '@/components/ui/BudgetTodayMarker'
 
 interface Props {
-  transactions: Transaction[]
-  categories: Category[]
-  budgets: Budget[]
+  summary: ReturnType<typeof getBudgetSummary>
   year: number
   month: number
   monthStartDay: number
 }
 
-export default function BudgetProgress({ transactions, categories, budgets, year, month, monthStartDay }: Props) {
-  const { rows: allRows, totalBudget, trackedExpense } = getBudgetSummary(categories, budgets, transactions, year, month)
+export default function BudgetProgress({ summary, year, month, monthStartDay }: Props) {
+  const { rows: allRows, totalBudget, trackedExpense } = summary
   const rows = allRows.filter(r => r.spent > 0 || r.budget > 0)
   const pace = getBudgetPace(totalBudget, trackedExpense, year, month, monthStartDay)
   const totalPct = Math.min(100, Math.round(pace.spendPct))

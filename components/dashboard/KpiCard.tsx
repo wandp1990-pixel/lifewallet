@@ -1,7 +1,7 @@
 'use client'
 
 import type { ReactNode } from 'react'
-import { formatAmount } from '@/lib/utils'
+import { formatBalance } from '@/lib/utils'
 
 interface SparkBar {
   value: number
@@ -14,11 +14,11 @@ interface Props {
   badge?: string
   badgePositive?: boolean
   icon: ReactNode
-  sparks: SparkBar[]
+  sparks?: SparkBar[]
   amountColor?: string
 }
 
-export default function KpiCard({ label, amount, badge, badgePositive, icon, sparks, amountColor }: Props) {
+export default function KpiCard({ label, amount, badge, badgePositive, icon, sparks = [], amountColor }: Props) {
   const maxVal = Math.max(...sparks.map(s => Math.abs(s.value)), 1)
 
   return (
@@ -29,7 +29,7 @@ export default function KpiCard({ label, amount, badge, badgePositive, icon, spa
           <div className="shrink-0 text-[var(--color-text-sub)]">{icon}</div>
         </div>
         <p className={`whitespace-nowrap text-lg font-bold leading-tight tabular-nums min-[380px]:text-xl ${amountColor ?? 'text-[var(--color-text)]'}`}>
-          {formatAmount(amount)}
+          {formatBalance(amount)}
           <span className="ml-0.5 align-baseline text-xs font-normal min-[380px]:text-sm">원</span>
         </p>
         {badge && (
@@ -40,7 +40,7 @@ export default function KpiCard({ label, amount, badge, badgePositive, icon, spa
       </div>
 
       {/* 스파크라인 */}
-      <div className="flex h-8 items-end gap-0.5">
+      {sparks.length > 0 && <div className="flex h-8 items-end gap-0.5">
         {sparks.map((bar, i) => {
           const h = Math.max(4, Math.round((Math.abs(bar.value) / maxVal) * 32))
           return (
@@ -49,12 +49,12 @@ export default function KpiCard({ label, amount, badge, badgePositive, icon, spa
               className="flex-1 rounded-sm transition-all"
               style={{
                 height: `${h}px`,
-                backgroundColor: bar.isActive ? 'var(--color-primary)' : 'var(--color-border-strong)',
+                backgroundColor: bar.value < 0 ? 'var(--color-expense)' : bar.isActive ? 'var(--color-primary)' : 'var(--color-border-strong)',
               }}
             />
           )
         })}
-      </div>
+      </div>}
     </div>
   )
 }

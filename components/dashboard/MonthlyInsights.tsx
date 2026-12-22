@@ -1,17 +1,14 @@
 'use client'
 
 import { CheckCircle2, AlertTriangle } from 'lucide-react'
-import { getOutflowAmount } from '@/lib/finance'
-import { getBudgetForMonth } from '@/lib/budget'
-import type { Transaction, Category, Budget } from '@/lib/types'
+import type { getBudgetSummary } from '@/lib/budget'
 
 interface Props {
-  transactions: Transaction[]
-  prevTransactions: Transaction[]
-  categories: Category[]
-  budgets: Budget[]
-  year: number
-  month: number
+  income: number
+  outflow: number
+  prevIncome: number
+  prevOutflow: number
+  summary: ReturnType<typeof getBudgetSummary>
 }
 
 interface Insight {
@@ -19,35 +16,15 @@ interface Insight {
   message: string
 }
 
-export default function MonthlyInsights({ transactions, prevTransactions, categories, budgets, year, month }: Props) {
-  const expenses = transactions.filter(t => t.type === 'expense')
-  const prevExpenses = prevTransactions.filter(t => t.type === 'expense')
-  const incomes = transactions.filter(t => t.type === 'income')
-  const prevIncomes = prevTransactions.filter(t => t.type === 'income')
-
-  const totalOutflow = getOutflowAmount(transactions)
-  const prevTotalOutflow = getOutflowAmount(prevTransactions)
-  const totalIncome = incomes.reduce((s, t) => s + t.amount, 0)
-  const prevTotalIncome = prevIncomes.reduce((s, t) => s + t.amount, 0)
-
+export default function MonthlyInsights({
+  income: totalIncome, outflow: totalOutflow, prevIncome: prevTotalIncome, prevOutflow: prevTotalOutflow, summary,
+}: Props) {
   const insights: Insight[] = []
-
-  // 1. 예산 초과 카테고리
-  const catExpenses = expenses.reduce<Record<string, number>>((acc, t) => {
-    if (t.category_id) acc[t.category_id] = (acc[t.category_id] || 0) + t.amount
-    return acc
-  }, {})
-  const overBudgetCats = categories
-    .filter(c => c.type === 'expense' && !c.budget_excluded)
-    .map(cat => {
-      const budget = getBudgetForMonth(budgets, cat.id, year, month)
-      return { cat: cat.name, over: (catExpenses[cat.id] || 0) - budget, budget }
-    })
-    .filter(row => row.budget > 0 && row.over > 0)
-    .sort((a, b) => b.over - a.over)
+  const overBudgetCats = summary.rows.filter(row => row.over)
+    .sort((a, b) => (b.spent - b.budget) - (a.spent - a.budget))
 
   for (const { cat } of overBudgetCats.slice(0, 2)) {
-    insights.push({ type: 'warning', message: `${cat}가 이번 달 예산을 초과했어요!` })
+    insights.push({ type: 'warning', message: `${cat.name} 예산을 초과했어요!` })
   }
   if (insights.length >= 3) return <Render insights={insights} />
 
