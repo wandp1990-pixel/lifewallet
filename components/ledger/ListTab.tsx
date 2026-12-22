@@ -3,10 +3,13 @@
 import { Pin } from 'lucide-react'
 import type { Transaction, Category, Asset, Memo } from '@/lib/types'
 import { formatAmount } from '@/lib/utils'
+import { listDates, type SortType } from '@/lib/ledger-list'
 import { getOutflowAmount } from '@/lib/finance'
 import TransactionItem from './TransactionItem'
 
 interface Props {
+  sort: SortType
+  isFiltering: boolean
   transactions: Transaction[]
   categories: Category[]
   assets: Asset[]
@@ -18,12 +21,12 @@ interface Props {
 
 const DAY_NAMES = ['일요일', '월요일', '화요일', '수요일', '목요일', '금요일', '토요일']
 
-export default function ListTab({ transactions, categories, assets, memos = [], onDelete, onEdit, onSelectMemo }: Props) {
+export default function ListTab({ sort, isFiltering, transactions, categories, assets, memos = [], onDelete, onEdit, onSelectMemo }: Props) {
   if (transactions.length === 0 && memos.length === 0) {
     return (
       <div className="flex flex-col items-center justify-center py-16 text-[var(--color-text-sub)]">
-        <p className="text-[15px]">거래 내역이 없습니다</p>
-        <p className="text-sm mt-1">+ 추가를 눌러 기록해 보세요</p>
+        <p className="text-[15px]">{isFiltering ? '조건에 맞는 거래가 없습니다' : '거래 내역이 없습니다'}</p>
+        <p className="text-sm mt-1">{isFiltering ? '검색어나 필터를 변경해 보세요' : '+ 추가를 눌러 기록해 보세요'}</p>
       </div>
     )
   }
@@ -39,8 +42,7 @@ export default function ListTab({ transactions, categories, assets, memos = [], 
     if (!memosByDate[m.date]) memosByDate[m.date] = []
     memosByDate[m.date].push(m)
   }
-  const dates = Array.from(new Set([...Object.keys(grouped), ...Object.keys(memosByDate)]))
-    .sort((a, b) => b.localeCompare(a))
+  const dates = listDates([...Object.keys(grouped), ...Object.keys(memosByDate)], sort)
 
   return (
     <div className="bg-[var(--color-surface-sub)] min-h-full pb-[var(--fab-clearance)] md:pb-4">

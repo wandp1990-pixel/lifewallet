@@ -4,7 +4,7 @@ import { useState, useEffect, useMemo } from 'react'
 import useSWR from 'swr'
 import { ChevronLeft, ChevronRight, ArrowUpDown, Repeat, Search, Plus } from 'lucide-react'
 import { useStore } from '@/lib/store'
-import { getExpenseAmount, getOutflowAmount, isLoanReceivedTransaction } from '@/lib/finance'
+import { ledgerList, type FilterType, type SortType } from '@/lib/ledger-list'
 import type { Transaction, RecurringTransaction, Memo } from '@/lib/types'
 import { formatRecurringSchedule, formatAmount, todayStr } from '@/lib/utils'
 import { getDateInDisplayMonth, getCurrentDisplayMonth, getMonthStartDay, getMonthRange } from '@/lib/monthStart'
@@ -22,8 +22,6 @@ import ThemeToggle from '@/components/ui/ThemeToggle'
 import CatIcon from '@/components/ui/CatIcon'
 
 type ViewType = 'list' | 'calendar' | 'monthly' | 'summary' | 'memo'
-type FilterType = 'all' | 'income' | 'expense' | 'transfer' | 'loan_repayment' | 'loan_received'
-type SortType = 'newest' | 'oldest'
 
 const FILTER_LABELS: Record<FilterType, string> = {
   all: '전체', income: '수입', expense: '지출',
@@ -95,9 +93,10 @@ export default function LedgerPage() {
     return memos.filter(m => m.date && m.date >= from && m.date <= to)
   }, [memos, year, month, monthStartDay])
 
-  const { data: transactions = [], isLoading: loading, mutate: mutateTx } = useSWR<Transaction[]>(txUrl, fetcher)
-  const { data: yearlyTransactions = [], isLoading: yearlyLoading } = useSWR<Transaction[]>(yearlyUrl, fetcher)
+  const { data: transactions = [], isLoading: loading, error: txError, mutate: mutateTx } = useSWR<Transaction[]>(txUrl, fetcher)
+  const { data: yearlyTransactions = [], isLoading: yearlyLoading, error: yearlyError, mutate: mutateYear } = useSWR<Transaction[]>(yearlyUrl, fetcher)
   const { data: recurringRaw, mutate: mutateRecurring } = useSWR<RecurringTransaction[]>('/api/recurring', fetcher)
+  const loadError = view === 'monthly' ? yearlyError : txError
   const recurringList = recurringRaw ?? []
 
   const todayKey = todayStr()
@@ -146,78 +145,42 @@ export default function LedgerPage() {
   function prevYear() { setYearlyYear(y => y - 1) }
   function nextYear() { setYearlyYear(y => y + 1) }
 
-  function isLoanReceived(t: Transaction) {
-    return isLoanReceivedTransaction(t, assets)
-  }
-
-  function txMatchesAsset(t: Transaction, assetId: string): boolean {
-    return t.asset_id === assetId || t.from_asset_id === assetId || t.to_asset_id === assetId
-  }
-
-  const visible = transactions.filter(t => t.type !== 'asset')
-
-  const incomeCount = visible.filter(t => t.type === 'income').length
-  const income = visible.filter(t => t.type === 'income').reduce((s, t) => s + t.amount, 0)
-  const expenseCount = visible.filter(t => t.type === 'expense').length
-  const expense = getExpenseAmount(visible)
-  const outflow = getOutflowAmount(visible)
-  const transferCount = visible.filter(t => t.type === 'transfer' && !isLoanReceived(t)).length
-  const transfer = visible.filter(t => t.type === 'transfer' && !isLoanReceived(t)).reduce((s, t) => s + t.amount, 0)
-  const loanRepaymentCount = visible.filter(t => t.type === 'loan_repayment').length
-  const loanRepayment = visible.filter(t => t.type === 'loan_repayment').reduce((s, t) => s + t.amount, 0)
-  const loanReceivedCount = visible.filter(isLoanReceived).length
-  const loanReceived = visible.filter(isLoanReceived).reduce((s, t) => s + t.amount, 0)
+  const isFiltering = view === 'list' && !!(search.trim() || assetFilter || categoryFilter || filter !== 'all')
+  const { filtered, counts, totals, outflow, usedAssets, usedCategories } = useMemo(() =>
+    ledgerList(transactions, assets, categories, view === 'list'
+      ? { search, assetFilter, categoryFilter, filter, sort }
+      : { search: '', assetFilter: '', categoryFilter: '', filter: 'all', sort: 'newest' }),
+    [transactions, assets, categories, view, search, assetFilter, categoryFilter, filter, sort])
+  const { income, expense, transfer, loan_repayment: loanRepayment, loan_received: loanReceived } = totals
+  const transferFees = outflow - expense - loanRepayment
+  const { income: incomeCount, expense: expenseCount, transfer: transferCount,
+    loan_repayment: loanRepaymentCount, loan_received: loanReceivedCount } = counts
   const netFlow = income - outflow
-  const summaryGaugeTotal = income > 0 ? income : outflow
-  const remainingPct = summaryGaugeTotal > 0 ? Math.max(0, Math.min(100, Math.max(0, netFlow) / summaryGaugeTotal * 100)) : 0
-  const expensePct = summaryGaugeTotal > 0 ? Math.max(0, Math.min(100 - remainingPct, expense / summaryGaugeTotal * 100)) : 0
-  const loanRepaymentPct = summaryGaugeTotal > 0 ? Math.max(0, Math.min(100 - remainingPct - expensePct, loanRepayment / summaryGaugeTotal * 100)) : 0
+  const summaryGaugeTotal = Math.max(income, outflow)
+  const percentage = (value: number) => summaryGaugeTotal > 0 ? value / summaryGaugeTotal * 100 : 0
+  const remainingPct = percentage(Math.max(netFlow, 0))
+  const expensePct = percentage(expense)
+  const loanRepaymentPct = percentage(loanRepayment)
 
-  function countByFilter(f: FilterType): number {
-    if (f === 'all') return visible.length
-    if (f === 'loan_received') return loanReceivedCount
-    if (f === 'transfer') return transferCount
-    if (f === 'loan_repayment') return loanRepaymentCount
-    if (f === 'income') return incomeCount
-    if (f === 'expense') return expenseCount
-    return 0
+  function clearFilters() {
+    setSearch('')
+    setFilter('all')
+    setAssetFilter('')
+    setCategoryFilter('')
   }
-
-  const filtered = visible
-    .filter(t => {
-      if (filter === 'loan_received') return isLoanReceived(t)
-      if (filter === 'transfer') return t.type === 'transfer' && !isLoanReceived(t)
-      if (filter !== 'all') return t.type === filter
-      return true
-    })
-    .filter(t => !assetFilter || txMatchesAsset(t, assetFilter))
-    .filter(t => !categoryFilter || t.category_id === categoryFilter)
-    .filter(t => {
-      if (!search.trim()) return true
-      const q = search.trim()
-      return t.content.includes(q) || t.note.includes(q)
-    })
-    .sort((a, b) =>
-      sort === 'newest'
-        ? b.date.localeCompare(a.date) || b.created_at.localeCompare(a.created_at)
-        : a.date.localeCompare(b.date) || a.created_at.localeCompare(b.created_at)
-    )
-
-  // 검색·필터가 활성이면 거래 검색 결과와 섞이지 않도록 일일 뷰 메모를 숨긴다
-  const isFiltering = !!(search.trim() || assetFilter || categoryFilter || filter !== 'all')
 
   function handleDelete(id: string) {
     refreshAssets()
     mutateTx((data) => data?.filter(t => t.id !== id) ?? [], { revalidate: false })
   }
 
-  const usedAssetIds = new Set(visible.flatMap(t => [t.asset_id, t.from_asset_id, t.to_asset_id].filter(Boolean)))
-  const filterableAssets = assets.filter(a => usedAssetIds.has(a.id))
-  const filterableCategories = categories.filter(c => c.visible && visible.some(t => t.category_id === c.id))
+  const filterableAssets = assets.filter(a => usedAssets.has(a.id) || a.id === assetFilter)
+  const filterableCategories = categories.filter(c => usedCategories.has(c.id) || c.id === categoryFilter)
 
   // 요약 탭 - 소비 카테고리별 지출
   const catExpense: Record<string, number> = {}
-  for (const t of visible.filter(t => t.type === 'expense')) {
+  for (const t of view === 'summary' ? filtered : []) {
+    if (t.type !== 'expense') continue
     catExpense[t.category_id] = (catExpense[t.category_id] ?? 0) + t.amount
   }
 
@@ -229,23 +192,25 @@ export default function LedgerPage() {
         {/* 타이틀 바 */}
         <div className="flex items-center justify-between px-4 h-[44px]">
           <button
-            onClick={() => setSearchOpen(v => !v)}
+            aria-label="거래 검색 및 필터"
+            aria-expanded={searchOpen && view === 'list'}
+            onClick={() => { setView('list'); setSearchOpen(view !== 'list' || !searchOpen) }}
             className="p-2 -ml-2 rounded-xl hover:bg-[var(--color-surface-sub)] transition-colors"
           >
-            <Search size={20} className={searchOpen ? 'text-[var(--color-primary)]' : 'text-[var(--color-text-sub)]'} />
+            <Search size={20} className={view === 'list' && (searchOpen || isFiltering) ? 'text-[var(--color-primary)]' : 'text-[var(--color-text-sub)]'} />
           </button>
           <h1 className="text-[17px] font-bold text-[var(--color-text)]">가계부</h1>
           <ThemeToggle />
         </div>
 
         {/* 검색/필터 패널 */}
-        {searchOpen && (
+        {view === 'list' && searchOpen && (
           <div className="px-4 pb-2 pt-1.5 space-y-1.5 border-t border-[var(--color-border)]">
             {/* 타입 필터 - PC는 아래 탭 줄에 있으므로 모바일에서만 노출 */}
             <div className="flex gap-1.5 md:hidden overflow-x-auto -mx-0.5 px-0.5 pb-0.5">
               {(Object.keys(FILTER_LABELS) as FilterType[]).map(f => {
-                const count = countByFilter(f)
-                if (f !== 'all' && count === 0) return null
+                const count = counts[f]
+                if (f !== 'all' && f !== filter && count === 0) return null
                 return (
                   <button
                     key={f}
@@ -266,12 +231,14 @@ export default function LedgerPage() {
               type="text"
               value={search}
               onChange={e => setSearch(e.target.value)}
-              placeholder="내용·메모 검색"
+              aria-label="거래 검색"
+              placeholder="내용·메모·자산·분류·금액 검색"
               autoFocus
               className="tds-field !py-1.5 !text-[14px]"
             />
             <div className="flex gap-2">
               <select
+                aria-label="자산 필터"
                 value={assetFilter}
                 onChange={e => setAssetFilter(e.target.value)}
                 className="tds-field flex-1 min-w-0 !py-1.5 !text-[14px]"
@@ -280,6 +247,7 @@ export default function LedgerPage() {
                 {filterableAssets.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
               </select>
               <select
+                aria-label="분류 필터"
                 value={categoryFilter}
                 onChange={e => setCategoryFilter(e.target.value)}
                 className="tds-field flex-1 min-w-0 !py-1.5 !text-[14px]"
@@ -338,7 +306,7 @@ export default function LedgerPage() {
           {TABS.map(tab => (
             <button
               key={tab.id}
-              onClick={() => setView(tab.id)}
+              onClick={() => { setView(tab.id); setSearchOpen(false) }}
               className={`flex-1 h-[44px] text-[13px] font-medium border-b-2 transition-colors ${
                 view === tab.id
                   ? 'border-[var(--color-primary)] text-[var(--color-primary)]'
@@ -354,8 +322,8 @@ export default function LedgerPage() {
         {view === 'list' && (
           <div className="hidden md:flex gap-1.5 px-4 py-1 overflow-x-auto border-t border-[var(--color-border)]">
             {(Object.keys(FILTER_LABELS) as FilterType[]).map(f => {
-              const count = countByFilter(f)
-              if (f !== 'all' && count === 0) return null
+              const count = counts[f]
+              if (f !== 'all' && f !== filter && count === 0) return null
               return (
                 <button
                   key={f}
@@ -377,7 +345,7 @@ export default function LedgerPage() {
         )}
 
         {/* 요약 카드 — 월별 탭은 MonthlyTab 내부에서 자체 렌더 */}
-        {view !== 'monthly' && (
+        {view !== 'monthly' && !txError && (
           <div className="px-4 py-3 bg-[var(--color-surface-sub)]">
             {loading ? (
               <SkeletonSummaryCard />
@@ -387,14 +355,19 @@ export default function LedgerPage() {
                 <p className={`min-w-0 truncate text-[16px] font-bold tabular-nums leading-none ${netFlow >= 0 ? 'text-[var(--color-income)]' : 'text-[var(--color-expense)]'}`}>
                   {netFlow >= 0 ? '+' : '-'}{formatAmount(Math.abs(netFlow))}원
                 </p>
-                <p className="shrink-0 text-[13px] text-[var(--color-text-sub)] -mt-0.5">{month}월 합계</p>
+                {isFiltering ? (
+                  <div className="flex shrink-0 items-center gap-2 text-xs">
+                    <span aria-live="polite">검색 결과 {filtered.length}건</span>
+                    <button onClick={clearFilters} className="text-[var(--color-primary)]">필터 초기화</button>
+                  </div>
+                ) : <p className="shrink-0 text-[13px] text-[var(--color-text-sub)] -mt-0.5">{month}월 합계</p>}
               </div>
               {summaryGaugeTotal > 0 ? (
                 <div className="h-[7px] rounded-full overflow-hidden flex mb-[5px]">
                   {remainingPct > 0 && <div style={{ width: `${remainingPct}%` }} className="bg-[var(--color-income)]" />}
                   {expensePct > 0 && <div style={{ width: `${expensePct}%` }} className="bg-[var(--color-expense)]" />}
                   {loanRepaymentPct > 0 && <div style={{ width: `${loanRepaymentPct}%` }} className="bg-[var(--color-warning)]" />}
-                  <div className="flex-1 bg-[var(--color-surface-sub)]" />
+                  {transferFees > 0 && <div style={{ width: `${percentage(transferFees)}%` }} className="bg-[var(--color-text-sub)]" />}
                 </div>
               ) : (
                 <div className="h-[7px] rounded-full bg-[var(--color-surface-sub)] mb-[5px]" />
@@ -410,6 +383,7 @@ export default function LedgerPage() {
                   <span className="text-[10px] text-[var(--color-text-sub)]">지출</span>
                   <span className="min-w-0 truncate text-[11px] font-semibold tabular-nums text-[var(--color-expense)]">{formatAmount(expense)}원</span>
                 </div>
+                {transferFees > 0 && <span className="text-[11px] text-[var(--color-text-sub)]">수수료 {formatAmount(transferFees)}원</span>}
                 {loanRepayment > 0 && (
                   <div className="flex min-w-0 items-center gap-1">
                     <div className="w-1.5 h-1.5 rounded-[1px] bg-[var(--color-warning)]" />
@@ -424,7 +398,7 @@ export default function LedgerPage() {
         )}
 
         {/* 반복 거래 배너 */}
-        {view === 'list' && isCurrentMonth && pendingRecurring.length > 0 && (
+        {view === 'list' && !txError && !isFiltering && isCurrentMonth && pendingRecurring.length > 0 && (
           <div className="mx-4 mt-0 mb-2 rounded-2xl border border-[var(--color-primary)] bg-[var(--color-primary)]/5 p-3 space-y-2">
           <div className="flex items-center gap-2">
             <Repeat size={14} className="text-[var(--color-primary)]" />
@@ -455,13 +429,18 @@ export default function LedgerPage() {
       {/* 스크롤 영역 — 탭 콘텐츠만 스크롤 (달력 탭은 한 화면에 맞춤 → 스크롤 없음) */}
       <div className={`min-h-0 flex-1 overscroll-contain ${view === 'calendar' ? 'overflow-hidden' : 'overflow-y-auto'}`}>
       {/* 탭 콘텐츠 */}
-      {loading ? (
+      {loadError && view !== 'memo' ? (
+        <div role="alert" className="p-6 text-center">
+          <p>거래 내역을 불러오지 못했습니다.</p>
+          <button className="mt-3 text-[var(--color-primary)]" onClick={() => view === 'monthly' ? mutateYear() : mutateTx()}>다시 시도</button>
+        </div>
+      ) : loading && view !== 'monthly' && view !== 'memo' ? (
         <div className="px-4 pt-3 pb-4 space-y-3">
           <SkeletonCard rows={4} />
           <SkeletonCard rows={3} />
         </div>
       ) : view === 'list' ? (
-        <ListTab transactions={filtered} categories={categories} assets={assets} memos={isFiltering ? [] : listMemos} onDelete={handleDelete} onEdit={tx => setEditSheetTx(tx)} onSelectMemo={memo => setDetailMemo(memo)} />
+        <ListTab sort={sort} isFiltering={isFiltering} transactions={filtered} categories={categories} assets={assets} memos={isFiltering ? [] : listMemos} onDelete={handleDelete} onEdit={tx => setEditSheetTx(tx)} onSelectMemo={memo => setDetailMemo(memo)} />
       ) : view === 'calendar' ? (
         <CalendarTab year={year} month={month} monthStartDay={monthStartDay ?? 1} transactions={transactions} selectedDate={selectedDate} onSelectDate={ds => setSelectedDate(ds)} />
       ) : view === 'monthly' ? (
