@@ -271,5 +271,34 @@ console.log('저축 목표 회계월과 다음 달 지출 전망')
   check('보고월 이후 완납 대출은 당시의 상환 예정액 유지', earlier.nextMonthForecast.loanPayments === 100)
 }
 
+console.log('예산과 반복 거래 중복 및 누락 방지')
+{
+  const recurring = (p: Partial<Transaction>) => ({
+    ...tx(p), day_of_month: 3, enabled: true, last_applied_month: '',
+  })
+  const r = buildMonthlyReport(baseInput({
+    categories: [cat('food', 'expense'), cat('gift', 'expense', true), { ...cat('old', 'expense'), visible: false }],
+    budgets: ['food', 'gift', 'old'].map(category_id => ({ year: 2026, month: 2, category_id, amount: 100 })),
+    transactions: ['food', 'gift', 'old', ''].map(category_id => tx({ amount: 80, category_id })),
+    assets: [
+      asset({ id: 'a', group_type: 'loan', balance: -500, monthly_payment: 100 }),
+      asset({ id: 'b', group_type: 'loan', balance: -500 }),
+    ],
+    recurringTransactions: [
+      recurring({ amount: 60, category_id: 'food' }),
+      recurring({ amount: 70, category_id: 'gift' }),
+      recurring({ type: 'loan_repayment', amount: 30, to_asset_id: 'a' }),
+      recurring({ type: 'loan_repayment', amount: 50, to_asset_id: 'b' }),
+    ],
+  }))
+  const forecast = r.nextMonthForecast
+  check('숨김·비대상·미분류를 포함한 전체 소비 유지', r.summary.expense === 320)
+  check('예산 탭과 동일한 지출 및 이월 기준 적용', r.healthMetrics.find(m => m.key === 'budgetUsageRate')?.value === 80)
+  check('비대상 과거 예산 제외', r.categoryAnalysis.filter(c => c.budget > 0).length === 1 && forecast.budgetedExpense === 100)
+  check('예산으로 충당되지 않는 다른 분류의 반복 지출 포함', forecast.plannedExpense === 170)
+  check('대출별로 중복만 차감하고 다른 대출 상환도 반영', forecast.loanPayments === 150 && r.annualOutlook[3].loanPayments === 150)
+  check('예상 지출 상세 합계와 총액 일치', forecast.totalPlannedOutflow === 320 && forecast.items.reduce((n, i) => n + i.amount, 0) === 320)
+}
+
 console.log(`\n결과: ${pass} pass / ${fail} fail`)
 process.exit(fail === 0 ? 0 : 1)

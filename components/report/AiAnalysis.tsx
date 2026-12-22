@@ -66,81 +66,79 @@ function CopyReportButton({ report }: { report: MonthlyReport }) {
   )
 }
 
-export default function AiAnalysis({ report, year, month, monthStartDay }: { report: MonthlyReport; year: number; month: number; monthStartDay: number }) {
+type Props = { report: MonthlyReport; year: number; month: number; monthStartDay: number }
+
+export default function AiAnalysis(props: Props) {
+  // 월 이동 시 이전 요청이 다음 달의 편집 상태나 캐시를 바꾸지 않도록 분리한다.
+  return <MonthlyAnalysis key={`${props.year}-${props.month}-${props.monthStartDay}`} {...props} />
+}
+
+function MonthlyAnalysis({ report, year, month, monthStartDay }: Props) {
   const url = `/api/report/ai?year=${year}&month=${month}`
-  const { data, mutate, isLoading } = useSWR<AiReport | null>(url, fetcher)
+  const { data, mutate, isLoading, error: loadError } = useSWR<AiReport | null>(url, fetcher)
 
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState('')
   const [saving, setSaving] = useState(false)
   const [generating, setGenerating] = useState(false)
   const [streamed, setStreamed] = useState('')
-  const [genError, setGenError] = useState<string | null>(null)
+  const [actionError, setActionError] = useState('')
+  const [deleting, setDeleting] = useState(false)
   const abortRef = useRef<AbortController | null>(null)
-  // 월을 바꾸면 편집·생성 상태를 닫고 진행 중인 생성 요청을 취소한다.
-  useEffect(() => {
-    setEditing(false)
-    setDraft('')
-    setStreamed('')
-    setGenError(null)
-    setGenerating(false)
-    abortRef.current?.abort()
-  }, [year, month])
-  // 언마운트 시에도 진행 중 요청 취소.
   useEffect(() => () => abortRef.current?.abort(), [])
 
-  // 인앱 생성 — /api/report/ai/generate 스트리밍. 완료 후 서버가 ai_reports에 저장하므로
-  // mutate()로 저장본을 다시 불러와 스트리밍 임시본을 정본으로 대체한다.
-  // 워크플로: README.md "AI 재무 분석 워크플로" / 검증·저장 게이트: lib/ai-report.ts validateGeneratedReport.
   async function generate() {
-    if (generating) return
+    if (abortRef.current || deleting) return
     const controller = new AbortController()
     abortRef.current = controller
     setGenerating(true)
     setStreamed('')
-    setGenError(null)
+    setActionError('')
     try {
       const res = await fetch('/api/report/ai/generate', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', Accept: 'application/x-ndjson' },
         body: JSON.stringify({ year, month, monthStartDay }),
         signal: controller.signal,
       })
-      if (!res.ok || !res.body) throw new Error('생성 요청에 실패했습니다.')
-      const reader = res.body.getReader()
-      const decoder = new TextDecoder()
-      let acc = ''
+      if (!res.ok || !res.body) throw new Error()
+      const reader = res.body.pipeThrough(new TextDecoderStream()).getReader()
+      let buffer = ''
       for (;;) {
         const { done, value } = await reader.read()
-        if (done) break
-        acc += decoder.decode(value, { stream: true })
-        setStreamed(acc)
+        if (controller.signal.aborted) return
+        if (done) throw new Error()
+        const lines = (buffer + value).split('\n')
+        buffer = lines.pop() ?? ''
+        for (const line of lines) {
+          const event = JSON.parse(line)
+          if (event.error) return setActionError(event.error)
+          if (event.reset) setStreamed('')
+          if (event.text) setStreamed(prev => prev + event.text)
+          if (event.saved?.id && event.saved.year === year && event.saved.month === month) {
+            await mutate(event.saved, { revalidate: false })
+            return
+          }
+        }
       }
-      if (acc.trim().startsWith('오류')) {
-        setGenError(acc.trim())
-      } else {
-        await mutate()
-      }
-    } catch (e) {
-      if (e instanceof DOMException && e.name === 'AbortError') return // 월 전환·언마운트로 취소됨
-      setGenError(e instanceof Error ? e.message : '생성 중 오류가 발생했습니다.')
+    } catch {
+      if (!controller.signal.aborted) setActionError('생성 결과를 확인하지 못했습니다. 목록을 새로고침해 주세요.')
     } finally {
-      // 더 새로운 생성/취소가 이 컨트롤러를 대체했다면 그쪽이 상태를 소유하므로 건드리지 않는다.
-      if (abortRef.current === controller) {
-        abortRef.current = null
-        setGenerating(false)
-        setStreamed('')
-      }
+      abortRef.current = null
+      setGenerating(false)
+      setStreamed('')
     }
   }
 
   function startEdit() {
+    setActionError('')
     setDraft(data?.content ?? '')
     setEditing(true)
   }
 
   async function save() {
     if (!draft.trim() || saving) return
+    setActionError('')
     setSaving(true)
     try {
       const res = await fetch('/api/report/ai', {
@@ -148,21 +146,30 @@ export default function AiAnalysis({ report, year, month, monthStartDay }: { rep
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ year, month, content: draft }),
       })
-      if (!res.ok) throw new Error('save failed')
-      await mutate()
+      const saved = await res.json()
+      if (!res.ok || !saved?.id || saved.year !== year || saved.month !== month) throw new Error()
+      await mutate(saved, { revalidate: false })
       setEditing(false)
     } catch {
-      alert('저장에 실패했습니다. 잠시 후 다시 시도해주세요.')
+      setActionError('저장에 실패했습니다. 입력을 유지한 채 다시 시도해 주세요.')
     } finally {
       setSaving(false)
     }
   }
 
   async function remove() {
-    if (!confirm('이 달의 AI 재무 분석을 삭제할까요?')) return
-    await fetch(url, { method: 'DELETE' })
-    await mutate(null, { revalidate: false })
-    setEditing(false)
+    if (deleting || !confirm('이 달의 AI 재무 분석을 삭제할까요?')) return
+    setDeleting(true)
+    setActionError('')
+    try {
+      const res = await fetch(url, { method: 'DELETE' })
+      if (!res.ok || !(await res.json()).ok) throw new Error()
+      await mutate(null, { revalidate: false })
+    } catch {
+      setActionError('삭제 결과를 확인하지 못했습니다. 다시 시도해 주세요.')
+    } finally {
+      setDeleting(false)
+    }
   }
 
   return (
@@ -172,11 +179,12 @@ export default function AiAnalysis({ report, year, month, monthStartDay }: { rep
           <Sparkles size={18} className="shrink-0 text-[var(--color-primary)]" aria-hidden />
           <h2 className="whitespace-nowrap text-[16px] font-bold text-[var(--color-text)]">AI 재무 분석</h2>
         </div>
-        {!editing && !generating && data ? (
+        {!editing && !generating && !loadError && data ? (
           <div className="flex shrink-0 flex-wrap items-center gap-1.5">
             <button
               type="button"
               onClick={generate}
+              disabled={deleting}
               className="inline-flex h-11 items-center gap-1 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 text-[13px] font-semibold text-[var(--color-text-body)] hover:bg-[var(--color-surface-sub)]"
             >
               <RefreshCw size={14} /> AI 재생성
@@ -184,6 +192,7 @@ export default function AiAnalysis({ report, year, month, monthStartDay }: { rep
             <button
               type="button"
               onClick={startEdit}
+              disabled={deleting}
               className="inline-flex h-11 items-center gap-1 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 text-[13px] font-semibold text-[var(--color-text-body)] hover:bg-[var(--color-surface-sub)]"
             >
               <Pencil size={14} /> 직접 편집
@@ -191,9 +200,10 @@ export default function AiAnalysis({ report, year, month, monthStartDay }: { rep
             <button
               type="button"
               onClick={remove}
+              disabled={deleting}
               className="inline-flex h-11 items-center gap-1 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 text-[13px] font-semibold text-[var(--color-expense)] hover:bg-[var(--color-surface-sub)]"
             >
-              <Trash2 size={14} /> 삭제
+              <Trash2 size={14} /> {deleting ? '삭제 중…' : '삭제'}
             </button>
           </div>
         ) : null}
@@ -204,14 +214,21 @@ export default function AiAnalysis({ report, year, month, monthStartDay }: { rep
           참고용 정보입니다. 전문가의 재무·세무·투자 상담을 대체하지 않습니다.
         </p>
 
-        {genError && !editing && !generating ? (
-          <p className="mb-3 text-[13px] text-[var(--color-expense)]">{genError}</p>
-        ) : null}
+        {actionError && (
+          <p role="alert" className="mb-3 text-[13px] text-[var(--color-expense)]">{actionError}</p>
+        )}
+        {loadError && (
+          <p role="alert" className="mb-3 text-[13px] text-[var(--color-expense)]">
+            저장된 분석을 불러오지 못했습니다.
+            <button className="ml-2 underline" onClick={() => void mutate()}>다시 시도</button>
+          </p>
+        )}
 
         {editing ? (
           <div className="space-y-3">
             <CopyReportButton report={report} />
             <textarea
+              disabled={saving}
               value={draft}
               onChange={e => setDraft(e.target.value)}
               rows={14}
@@ -221,7 +238,8 @@ export default function AiAnalysis({ report, year, month, monthStartDay }: { rep
             <div className="flex items-center justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setEditing(false)}
+                disabled={saving}
+                onClick={() => { setEditing(false); setActionError('') }}
                 className="h-11 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-4 text-[14px] font-semibold text-[var(--color-text-body)] hover:bg-[var(--color-surface-sub)]"
               >
                 취소
@@ -258,7 +276,7 @@ export default function AiAnalysis({ report, year, month, monthStartDay }: { rep
               {data.content}
             </ReactMarkdown>
           </>
-        ) : (
+        ) : loadError ? null : (
           <div className="space-y-3">
             <p className="text-[14px] text-[var(--color-text-body)]">이 달의 AI 재무 분석이 아직 없습니다.</p>
             <p className="text-[13px] leading-relaxed text-[var(--color-text-sub)]">

@@ -1,5 +1,6 @@
 import { GoogleGenerativeAI } from '@google/generative-ai'
 import type { MonthlyReport } from './report'
+import type { AiReport } from './types'
 
 const MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite']
 const RETRIABLE = /\b(500|502|503|504)\b|overload|unavailable|high.?demand/i
@@ -246,58 +247,62 @@ function buildUserMessage(report: MonthlyReport): string {
   return `다음은 ${report.period.year}년 ${report.period.month}월 재무 보고서 데이터입니다. 위 규칙에 따라 한국어 마크다운 재무 분석 보고서를 작성해주세요.\n\n${JSON.stringify(report)}`
 }
 
-// 스트리밍 버전 — ReadableStream 반환. 청크마다 UTF-8 텍스트를 enqueue.
-// 완료 후 fullText를 onComplete 콜백으로 전달 (DB 저장용).
+// 앱은 저장 완료를 확인하는 NDJSON을 요청한다. 기본 응답은 기존 텍스트 스트림이다.
 export function streamFinancialReport(
   report: MonthlyReport,
-  onComplete: (text: string) => Promise<void>,
+  onComplete: (text: string) => Promise<AiReport | null>,
+  signal: AbortSignal,
+  structured: boolean,
 ): ReadableStream<Uint8Array> {
   const apiKey = process.env.GEMINI_API_KEY
   const encoder = new TextEncoder()
+  let cancelled = false
 
   return new ReadableStream({
+    cancel() { cancelled = true },
     async start(controller) {
-      if (!apiKey) {
-        controller.enqueue(encoder.encode('오류: GEMINI_API_KEY가 설정되지 않았습니다.'))
-        controller.close()
-        return
+      function send(event: { text?: string; error?: string; reset?: boolean; saved?: AiReport }) {
+        if (cancelled) return
+        const message = structured ? JSON.stringify(event) + '\n'
+          : event.error ? '\n\n오류: ' + event.error : event.text
+        if (message) controller.enqueue(encoder.encode(message))
       }
-
+      function finish(event: { error: string } | { saved: AiReport }) {
+        send(event)
+        if (!cancelled) controller.close()
+      }
+      if (!apiKey) return finish({ error: 'AI 생성이 설정되지 않았습니다.' })
       const genai = new GoogleGenerativeAI(apiKey)
       const userMessage = buildUserMessage(report)
-      let lastErr = ''
 
       for (const modelName of MODELS) {
-        // 모델 재시도마다 초기화 — 앞 모델이 부분 스트리밍 후 실패하면 그 잔여 텍스트가
-        // 다음 모델 결과 앞에 붙어 저장되는 버그를 막는다.
+        if (cancelled || signal.aborted) break
         let fullText = ''
         try {
-          const model = genai.getGenerativeModel({
-            model: modelName,
-            systemInstruction: SYSTEM_PROMPT,
-          })
-          const result = await model.generateContentStream(userMessage)
-
+          const model = genai.getGenerativeModel({ model: modelName, systemInstruction: SYSTEM_PROMPT })
+          const result = await model.generateContentStream(userMessage, { signal })
           for await (const chunk of result.stream) {
+            if (cancelled || signal.aborted) break
             const text = chunk.text()
-            if (text) {
-              fullText += text
-              controller.enqueue(encoder.encode(text))
-            }
+            fullText += text
+            if (text) send({ text })
           }
-
-          await onComplete(fullText)
-          controller.close()
-          return
         } catch (e) {
-          lastErr = e instanceof Error ? e.message : String(e)
-          if (QUOTA_ERROR.test(lastErr)) break
-          if (!RETRIABLE.test(lastErr)) break
+          const message = e instanceof Error ? e.message : String(e)
+          if (QUOTA_ERROR.test(message) || !RETRIABLE.test(message)) break
+          if (fullText) send({ reset: true })
+          continue
+        }
+        if (cancelled || signal.aborted) break
+        // 저장 실패로 모델을 다시 호출하지 않는다.
+        try {
+          const saved = await onComplete(fullText)
+          return finish(saved ? { saved } : { error: '생성 결과가 불완전해 저장하지 않았습니다.' })
+        } catch {
+          return finish({ error: '생성 결과를 저장하지 못했습니다. 다시 시도해 주세요.' })
         }
       }
-
-      controller.enqueue(encoder.encode(`\n\n오류가 발생했습니다: ${lastErr}`))
-      controller.close()
+      finish({ error: 'AI 분석을 생성하지 못했습니다. 잠시 후 다시 시도해 주세요.' })
     },
   })
 }
