@@ -3,8 +3,9 @@ import { ownerApi } from '@/lib/ledger-api'
 import { ledgerWrite, onlyFields } from '@/lib/ledger-service'
 import { fail } from '@/lib/ledger-errors'
 import { getDateInDisplayMonth } from '@/lib/monthStart'
+import { requireMonthStartDay } from '@/lib/recurring'
 import { checkRecurringReplay, defaultApplyKey, saveRecurringEntry } from '../../application'
-import { requireMonthStartDay, requireRecurringDay, templateRevision } from '../../validation'
+import { requireRecurringDay, templateRevision } from '../../validation'
 
 export const dynamic = 'force-dynamic'
 
@@ -30,12 +31,12 @@ export const POST = ownerApi(async (req: NextRequest, { params }: { params: Prom
     requireRecurringDay(row.day_of_month)
     const [year, m] = month.split('-').map(Number)
     const date = getDateInDisplayMonth(year, m, row.day_of_month, day)
-    const saved = await saveRecurringEntry(tx, key, id, revision, month, {
+    const saved = await saveRecurringEntry(tx, key, { id, revision, month, startDay: day }, {
       date, type: row.type, amount: row.amount, category_id: row.category_id, asset_id: row.asset_id,
       content: row.content, note: row.note, from_asset_id: row.from_asset_id, to_asset_id: row.to_asset_id, fee: row.fee,
     })
     return { ...saved, applied_month: month }
   })
-  await checkRecurringReplay(result)
+  await checkRecurringReplay(result, id, month)
   return NextResponse.json(result, { status: 201 })
 })

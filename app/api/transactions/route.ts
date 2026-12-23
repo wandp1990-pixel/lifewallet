@@ -4,9 +4,9 @@ import db, { initDb } from '@/lib/db'
 import { transactionRange } from '@/lib/transaction-range'
 import { ledgerWrite, saveTransaction, withBalanceEffects } from '@/lib/ledger-service'
 import { fail, ledgerDate } from '@/lib/ledger-errors'
-import { recurringMonth } from '@/lib/recurring'
+import { recurringMonth, requireMonthStartDay } from '@/lib/recurring'
 import { checkRecurringReplay, saveRecurringEntry } from '../recurring/application'
-import { requireMonthStartDay, templateRevision } from '../recurring/validation'
+import { templateRevision } from '../recurring/validation'
 
 export const dynamic = 'force-dynamic'
 
@@ -60,9 +60,12 @@ async function handlePOST(req: NextRequest) {
     requireMonthStartDay(month_start_day)
     if (typeof recurring_id !== 'string' || !recurring_id) fail('INVALID_TARGET', '반복 거래를 선택해주세요.')
     const month = recurringMonth(ledgerDate(fields.date, 'date'), month_start_day)
-    return saveRecurringEntry(tx, requestKeyValue, recurring_id, templateRevision(recurring_revision), month, fields)
+    return saveRecurringEntry(tx, requestKeyValue, {
+      id: recurring_id, revision: templateRevision(recurring_revision), month, startDay: month_start_day,
+    }, fields)
   })
-  if (body.recurring_id !== undefined) await checkRecurringReplay(result)
+  if (body.recurring_id !== undefined && result.duplicate)
+    await checkRecurringReplay(result, body.recurring_id, recurringMonth(body.date, body.month_start_day))
   return NextResponse.json(result.transaction, { status: 201 })
 }
 

@@ -3,7 +3,7 @@
 import { useTransactionDelete } from '@/components/transaction/useTransactionDelete'
 import { useLedgerRequest } from '@/lib/use-ledger-request'
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useLayoutEffect } from 'react'
 import { formatWonInput, parseWonInput, wonInputProps } from '@/lib/won-input'
 import { appendDigit, evaluateAmount, type Op } from './transactionInput'
 import type { ReactNode } from 'react'
@@ -147,8 +147,9 @@ export default function AddTransactionSheet({ open, onClose, recurringList, mont
   const isValid = !templateChanged && !alreadyApplied && !!date && calculation.canSave && fee !== null &&
     validateFormTransaction(fields, date, assets, categories, mode === 'edit' ? initial : undefined) === null
 
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => {
+  // Load the selected date before the sheet is interactive. A background
+  // refresh of the same entry must not reset an edit in progress.
+  useLayoutEffect(() => {
     if (!open) return
     if (mode === 'edit' && initial) {
       const rawType = initial.type
@@ -181,7 +182,7 @@ export default function AddTransactionSheet({ open, onClose, recurringList, mont
     setPanel('amount')
     setSaving(false)
     setSaveError('')
-  }, [open])
+  }, [open, mode, transactionId])
 
   useEffect(() => {
     if (!open) return
@@ -266,6 +267,7 @@ export default function AddTransactionSheet({ open, onClose, recurringList, mont
     const fromTemplate = mode === 'new' && selectedRecurring
     const payload = {
       ...(mode === 'edit' ? { previous: initial } : {}),
+      ...(mode === 'edit' && date !== initial?.date && { month_start_day: monthStartDay }),
       ...(fromTemplate && {
         recurring_id: fromTemplate.id, recurring_revision: fromTemplate.revision, month_start_day: monthStartDay,
       }),
@@ -285,7 +287,7 @@ export default function AddTransactionSheet({ open, onClose, recurringList, mont
         body: JSON.stringify(payload),
       })
       if (res.ok) {
-        transactionsChanged({ recurring: !!fromTemplate })
+        transactionsChanged({ recurring: !!fromTemplate || res.headers.get('X-Recurring-Moved') === '1' })
         if (continueAdding) {
           resetCalc('')
           setFeeStr('')
@@ -298,7 +300,8 @@ export default function AddTransactionSheet({ open, onClose, recurringList, mont
         }
       } else {
         const result = await res.json()
-        if (fromTemplate && ['ALREADY_APPLIED', 'CONFLICT', 'INVALID_TARGET'].includes(result.error_detail?.code))
+        const code = result.error_detail?.code
+        if (code === 'ALREADY_APPLIED' || (fromTemplate && ['CONFLICT', 'INVALID_TARGET'].includes(code)))
           transactionsChanged({ recurring: true })
         setSaveError(result.error || '거래를 저장하지 못했습니다.')
       }

@@ -1,5 +1,12 @@
 import { getCurrentDisplayMonth } from './monthStart'
+import { fail } from './ledger-errors'
 import type { Asset, RecurringTransaction } from './types'
+
+export function requireMonthStartDay(value: unknown): asserts value is number {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 28) {
+    fail('INVALID_DATE', '회계월 시작일은 1일부터 28일 사이의 정수여야 합니다.')
+  }
+}
 
 export function recurringAssetLabel(template: RecurringTransaction, assets: Asset[]) {
   const name = (id: string) => assets.find(asset => asset.id === id)?.name || '계좌 확인 필요'
