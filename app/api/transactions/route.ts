@@ -5,7 +5,7 @@ import { transactionRange } from '@/lib/transaction-range'
 import { ledgerWrite, saveTransaction, withBalanceEffects } from '@/lib/ledger-service'
 import { fail, ledgerDate } from '@/lib/ledger-errors'
 import { recurringMonth } from '@/lib/recurring'
-import { claimRecurringMonth } from '../recurring/application'
+import { checkRecurringReplay, saveRecurringEntry } from '../recurring/application'
 import { requireMonthStartDay } from '../recurring/validation'
 
 export const dynamic = 'force-dynamic'
@@ -40,15 +40,17 @@ async function handlePOST(req: NextRequest) {
   const requestKeyValue = requestKey(req)
   const result = await ledgerWrite('app.create_transaction', requestKeyValue, body, async tx => {
     if (body.wishlist_id !== undefined) {
-      const { wishlist_id, ...fields } = body
+      const { wishlist_id, wishlist_revision = 0, ...fields } = body
       if (typeof wishlist_id !== 'string' || !wishlist_id || fields.type !== 'expense' || fields.recurring_id !== undefined)
         fail('INVALID_INPUT', '위시리스트 항목은 지출로만 기록할 수 있습니다.')
-      // Claim exactly one pending item. A rejected expense rolls back the completion too.
+      if (!Number.isSafeInteger(wishlist_revision) || wishlist_revision < 0)
+        fail('INVALID_INPUT', '위시리스트 항목의 버전을 확인해주세요.')
+      // An old draft must not claim the item again after completion and reopening.
       const completed = await tx.execute({
-        sql: 'UPDATE wishlist SET is_done=1 WHERE id=? AND is_done=0',
-        args: [wishlist_id],
+        sql: 'UPDATE wishlist SET is_done=1, revision=revision+1 WHERE id=? AND is_done=0 AND revision=?',
+        args: [wishlist_id, wishlist_revision],
       })
-      if (!completed.rowsAffected) fail('INVALID_TARGET', '이미 완료됐거나 삭제된 항목입니다. 위시리스트를 확인해주세요.')
+      if (!completed.rowsAffected) fail('CONFLICT', '위시리스트가 변경됐습니다. 기존 지출을 확인한 뒤 항목을 다시 열어주세요.')
       return saveTransaction(tx, requestKeyValue, fields)
     }
     if (body.recurring_id === undefined) return saveTransaction(tx, requestKeyValue, body)
@@ -58,9 +60,9 @@ async function handlePOST(req: NextRequest) {
     requireMonthStartDay(month_start_day)
     if (typeof recurring_id !== 'string' || !recurring_id) fail('INVALID_TARGET', '반복 거래를 선택해주세요.')
     const month = recurringMonth(ledgerDate(fields.date, 'date'), month_start_day)
-    await claimRecurringMonth(tx, recurring_id, month)
-    return saveTransaction(tx, requestKeyValue, fields)
+    return saveRecurringEntry(tx, requestKeyValue, recurring_id, month, fields)
   })
+  if (body.recurring_id !== undefined) await checkRecurringReplay(result)
   return NextResponse.json(result.transaction, { status: 201 })
 }
 

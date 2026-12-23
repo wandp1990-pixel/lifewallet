@@ -88,7 +88,9 @@ function txToForm(tx: Partial<Transaction>): FormState {
 export default function TransactionForm({ mode, initial, transactionId, wishlistItem }: Props) {
   const ledgerRequest = useLedgerRequest()
   const router = useRouter()
-  const { categories, assets, transactionsChanged, updateWishlistItem } = useStore()
+  const { categories, assets, transactionsChanged, refreshWishlist } = useStore()
+  // A store refresh cannot upgrade an open purchase draft to a newer wishlist revision.
+  const [purchase] = useState(wishlistItem)
 
   const [form, setForm] = useState<FormState>(() => txToForm(initial ?? {}))
   const [saving, setSaving] = useState(false)
@@ -162,7 +164,8 @@ export default function TransactionForm({ mode, initial, transactionId, wishlist
 
     const payload = {
       ...fields, date: form.date, content: form.content, note: form.note,
-      wishlist_id: wishlistItem?.id,
+      wishlist_id: purchase?.id,
+      wishlist_revision: purchase?.revision,
       previous: mode === 'edit' ? initial : undefined,
     }
 
@@ -181,12 +184,13 @@ export default function TransactionForm({ mode, initial, transactionId, wishlist
 
       if (!res.ok) {
         const data = await res.json()
+        if (purchase && (data?.error_detail?.code === 'CONFLICT' || res.status === 404)) void refreshWishlist()
         setError(data.error ?? '저장 중 오류가 발생했습니다')
         return
       }
 
       transactionsChanged()
-      if (wishlistItem) updateWishlistItem({ ...wishlistItem, is_done: true })
+      if (purchase) await refreshWishlist()
       if (continueAfter) {
         setForm(f => ({ ...f, amount: '', content: '', note: '', fee: '' }))
       } else {
@@ -240,8 +244,8 @@ export default function TransactionForm({ mode, initial, transactionId, wishlist
           )}
         </div>
 
-        {wishlistItem ? (
-          <p className="px-4 pb-3 text-sm text-[var(--color-text-sub)]">지출을 저장하면 위시리스트의 ‘{wishlistItem.name}’ 항목도 완료됩니다.</p>
+        {purchase ? (
+          <p className="px-4 pb-3 text-sm text-[var(--color-text-sub)]">지출을 저장하면 위시리스트의 ‘{purchase.name}’ 항목도 완료됩니다.</p>
         ) : (
           <div className="flex border-t border-[var(--color-border)]">
             {TYPES.map(t => (
@@ -452,7 +456,7 @@ export default function TransactionForm({ mode, initial, transactionId, wishlist
 
       {/* 하단 버튼 */}
       <div className="fixed left-0 right-0 z-10 bg-[var(--color-surface)] border-t border-[var(--color-border)] px-4 py-3 flex gap-2 md:static md:mt-auto" style={{ bottom: 'var(--bottom-nav-total)' }}>
-        {mode === 'new' && !wishlistItem && (
+        {mode === 'new' && !purchase && (
           <button
             type="button"
             onClick={() => submit(true)}
@@ -466,7 +470,7 @@ export default function TransactionForm({ mode, initial, transactionId, wishlist
           type="button"
           onClick={() => submit(false)}
           disabled={saving}
-          className={`${mode === 'new' && !wishlistItem ? 'flex-1' : 'w-full'} h-14 rounded-xl bg-[var(--color-primary)] text-white text-[15px] font-semibold hover:bg-[var(--color-primary-hover)] transition-colors disabled:opacity-50`}
+          className={`${mode === 'new' && !purchase ? 'flex-1' : 'w-full'} h-14 rounded-xl bg-[var(--color-primary)] text-white text-[15px] font-semibold hover:bg-[var(--color-primary-hover)] transition-colors disabled:opacity-50`}
         >
           {saving ? '저장 중…' : '저장'}
         </button>

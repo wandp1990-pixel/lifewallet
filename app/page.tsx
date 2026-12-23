@@ -4,6 +4,7 @@ import { useState, useEffect, useMemo } from 'react'
 import useSWR from 'swr'
 import { ChevronLeft, ChevronRight, ArrowUpDown, Repeat, Search, Plus } from 'lucide-react'
 import { useStore } from '@/lib/store'
+import { useLedgerRequest } from '@/lib/use-ledger-request'
 import { categoryBreakdown } from '@/lib/statistics'
 import { ledgerList, type FilterType, type SortType } from '@/lib/ledger-list'
 import type { Transaction, RecurringTransaction, Memo } from '@/lib/types'
@@ -40,6 +41,7 @@ const TABS: { id: ViewType; label: string }[] = [
 
 export default function LedgerPage() {
   const { categories, assets, memos, transactionsChanged } = useStore()
+  const ledgerRequest = useLedgerRequest()
 
   const now = new Date()
   const [year, setYear] = useState(now.getFullYear())
@@ -117,7 +119,7 @@ export default function LedgerPage() {
     setApplyError('')
     setApplyingId(r.id)
     try {
-      const res = await fetch(`/api/recurring/${encodeURIComponent(r.id)}/apply`, {
+      const res = await ledgerRequest(`/api/recurring/${encodeURIComponent(r.id)}/apply`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ month: currentMonthKey, month_start_day: monthStartDay ?? 1 }),
@@ -128,6 +130,7 @@ export default function LedgerPage() {
           transactionsChanged({ recurring: true })
           return
         }
+        if (result.error_detail?.code === 'CONFLICT') transactionsChanged({ recurring: true })
         setApplyError(result.error || '반복 거래를 적용하지 못했습니다.')
         return
       }

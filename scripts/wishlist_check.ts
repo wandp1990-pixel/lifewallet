@@ -24,13 +24,30 @@ async function main() {
     })
   }
   const list = async () => (await GET(request('GET'))).json()
-  const snapshot = async () => [
-    (await list())[0]?.is_done,
-    (await db.execute('SELECT id FROM transactions')).rows.length,
-    (await db.execute("SELECT balance FROM assets WHERE id='a'")).rows[0].balance,
-  ]
+  const snapshot = async () => {
+    const [item] = await list()
+    return [
+      item?.is_done, item?.revision,
+      (await db.execute('SELECT id FROM transactions')).rows.length,
+      (await db.execute("SELECT balance FROM assets WHERE id='a'")).rows[0].balance,
+    ]
+  }
+  const conflict = async (response: Response) => {
+    assert.equal(response.status, 400)
+    assert.equal((await response.json()).error_detail.code, 'CONFLICT')
+  }
   try {
+    // The pre-migration schema has no revision. Existing items should start at zero.
+    await db.executeMultiple(`
+      CREATE TABLE wishlist (
+        id TEXT PRIMARY KEY, type TEXT, name TEXT, price INTEGER, priority INTEGER,
+        target_date TEXT, is_done INTEGER, memo TEXT, created_at TEXT
+      );
+      INSERT INTO wishlist VALUES ('old','wish','Old',100,1,'',0,'','2024-01-01');
+    `)
     await initDb()
+    assert.equal((await list())[0].revision, 0)
+    assert.equal((await DELETE(request('DELETE'), { params: Promise.resolve({ id: 'old' }) })).status, 200)
     await db.execute("INSERT INTO assets (id,group_type,name,balance) VALUES ('a','bank','a',5000)")
     await db.execute("INSERT INTO categories (id,type,name) VALUES ('c','expense','c')")
     const create = () => POST(request('POST', { name: '  wish ', price: 2000 }, 'create-wish'))
@@ -38,7 +55,9 @@ async function main() {
     assert.equal(item.name, 'wish')
     assert.equal((await (await create()).json()).id, item.id)
     const context = { params: Promise.resolve({ id: item.id }) }
-    const patch = (body: object) => PATCH(request('PATCH', body), context)
+    const patch = (body: object, key?: string) => PATCH(request('PATCH', body, key), context)
+    const remove = (revision?: number, key?: string) =>
+      DELETE(request('DELETE', revision === undefined ? undefined : { revision }, key), context)
     for (const bad of [
       { price: -1 }, { name: ' ' }, { priority: 4 }, { type: 'other' },
       { price: 1.5 }, { target_date: '2025-02-29' }, { is_done: 'false' },
@@ -47,23 +66,68 @@ async function main() {
       assert.equal((await POST(request('POST', { name: 'x', ...bad }))).status, 400)
     }
     assert.deepEqual(await list(), [item])
-    assert.equal((await patch({ is_done: true })).status, 200)
-    assert.deepEqual(await snapshot(), [true, 0, 5000])
-    await patch({ is_done: false })
+    assert.equal(item.revision, 0)
+    for (const revision of [-1, 1.5, '0', null, true]) {
+      assert.equal((await patch({ revision, name: 'invalid' })).status, 400)
+    }
+    const complete = () => patch({ is_done: true }, 'complete')
+    assert.equal((await complete()).status, 200)
+    assert.deepEqual(await snapshot(), [true, 1, 0, 5000])
+    await conflict(await patch({ is_done: false }))
+    await conflict(await remove())
+    assert.equal((await patch({ is_done: false, revision: 1 })).status, 200)
+    const edit = () => patch({ price: 2100, revision: 2 }, 'edit')
+    const updated = await (await edit()).json()
+    assert.deepEqual(updated, { ...item, revision: 3, price: 2100 })
+    assert.deepEqual(await (await create()).json(), updated)
+    assert.deepEqual(await (await complete()).json(), updated)
+    await conflict(await patch({ name: 'stale', price: 2000, revision: 2 }))
+    await conflict(await remove(2))
+    assert.deepEqual(await list(), [updated])
+
+    // Two open forms capture the same revision. Only one can post the expense.
     const expense = { wishlist_id: item.id, date: '2025-01-02', type: 'expense', amount: 1500, asset_id: 'a', category_id: 'c' }
-    const buy = (key: string) => record(request('POST', expense, key))
-    assert.equal((await record(request('POST', { ...expense, type: 'income' }))).status, 400)
-    assert.equal((await record(request('POST', { ...expense, amount: 0 }))).status, 400)
-    assert.deepEqual(await snapshot(), [false, 0, 5000])
-    const saved = await buy('save-wish')
+    const buy = (key: string, wishlist_revision?: number) => record(request('POST', { ...expense, wishlist_revision }, key))
+    for (const invalid of [{ type: 'income' }, { amount: 0 }, { wishlist_revision: '3' }]) {
+      assert.equal((await record(request('POST', { ...expense, wishlist_revision: 3, ...invalid }))).status, 400)
+    }
+    assert.deepEqual(await snapshot(), [false, 3, 0, 5000])
+    const saved = await buy('save-wish', 3)
     assert.equal(saved.status, 201)
-    assert.equal((await (await buy('save-wish')).json()).id, (await saved.json()).id)
-    assert.equal((await buy('different-request')).status, 400)
-    assert.deepEqual(await snapshot(), [true, 1, 3500])
-    assert.equal((await DELETE(request('DELETE'), context)).status, 200)
-    assert.equal((await buy('deleted-wish')).status, 400)
-    assert.deepEqual(await snapshot(), [undefined, 1, 3500])
-    console.log('Wishlist validation, completion, rollback and duplicate purchase checks passed')
+    const purchase = await saved.json()
+    await conflict(await buy('different-request', 3))
+    assert.deepEqual(await snapshot(), [true, 4, 1, 3500])
+
+    // Undo changes the wishlist only. A previously open form cannot claim the item again.
+    const undo = () => patch({ is_done: false, revision: 4 }, 'undo')
+    const reopened = await (await undo()).json()
+    assert.deepEqual(reopened, { ...updated, revision: 5 })
+    await conflict(await buy('stale-form', 3))
+    await conflict(await buy('legacy-form'))
+    assert.deepEqual(await (await edit()).json(), reopened)
+    assert.equal((await (await buy('save-wish', 3)).json()).id, purchase.id)
+    assert.deepEqual(await snapshot(), [false, 5, 1, 3500])
+    assert.equal((await db.execute('SELECT id FROM transactions')).rows[0].id, purchase.id)
+
+    const second = await buy('fresh-form', reopened.revision)
+    assert.equal(second.status, 201)
+    assert.notEqual((await second.json()).id, purchase.id)
+    assert.equal((await (await undo()).json()).is_done, true)
+    assert.deepEqual(await snapshot(), [true, 6, 2, 2000])
+    assert.equal((await remove(6, 'delete')).status, 200)
+    assert.equal((await remove(6, 'delete')).status, 200)
+    assert.equal((await create()).status, 404)
+    assert.equal((await edit()).status, 404)
+    await conflict(await buy('deleted-wish', 6))
+    assert.deepEqual(await snapshot(), [undefined, undefined, 2, 2000])
+
+    // A legacy purchase without a revision still works on a never-changed item.
+    const legacy = await (await POST(request('POST', { name: 'legacy' }))).json()
+    const legacyPurchase = () => record(request('POST', { ...expense, wishlist_id: legacy.id }, 'legacy'))
+    assert.equal((await legacyPurchase()).status, 201)
+    assert.equal((await legacyPurchase()).status, 201)
+    assert.deepEqual(await snapshot(), [true, 1, 3, 500])
+    console.log('Wishlist migration, conflict, retry, rollback and purchase reopening checks passed')
   } finally {
     db.close()
     await rm(dir, { recursive: true, force: true })
