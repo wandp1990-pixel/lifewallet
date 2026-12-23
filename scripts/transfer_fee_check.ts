@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { dateBalanceChanges, transactionFields, validateFormTransaction } from '../components/transaction/transactionFields'
+import { transactionBalanceChanges, transactionEditSnapshot, transactionFields, validateFormTransaction } from '../components/transaction/transactionFields'
 import { assetBalanceDelta } from '../lib/finance'
 
 // Hidden inputs from a previous tab must not leak into the submitted transaction.
@@ -48,16 +48,38 @@ assert.equal(validateFormTransaction(loan, onCutoff, assets, [], applied), null)
 assert.ok(validateFormTransaction({ ...loan, amount: loan.amount + 1 }, onCutoff, assets, [], applied))
 const accounts = assets.map(asset => ({ ...asset, name: asset.id }))
 const changes = (prior: typeof applied, fields: typeof loan, date = onCutoff) =>
-  dateBalanceChanges(prior, fields, date, accounts).map(row => row.change)
+  transactionBalanceChanges(transactionEditSnapshot(prior, fields, accounts)!, fields, date).map(row => row.change)
 assert.deepEqual(changes(applied, loan), [0, 0])
 assert.deepEqual(changes(applied, { ...loan, amount: 45_000, fee: 1_000 }), [5_000, 4_800])
 const absorbed = { ...applied, balance_effects: { source: true, target: false } }
 assert.deepEqual(changes(absorbed, loan, '2025-01-02'), [0, -48_800])
 assert.deepEqual(changes(applied, loan, applied.date), [])
+assert.deepEqual(changes(applied, { ...loan, fee: 2_000 }, applied.date), [0, 800])
 const banks = accounts.map(a => ({ ...a, group_type: 'bank' as const, balance_date: onCutoff }))
 const paired = { ...absorbed, ...transfer }
-assert.deepEqual(dateBalanceChanges(paired, { ...transfer, fee: 1_000 }, onCutoff, banks)
+const pairEdit = transactionEditSnapshot(paired, transfer, banks)!
+assert.deepEqual(transactionBalanceChanges(pairEdit, { ...transfer, fee: 1_000 }, onCutoff)
   .map(row => row.change), [200, 0])
-assert.deepEqual(dateBalanceChanges(paired, transfer, '2025-01-02', banks)
+assert.deepEqual(transactionBalanceChanges(pairEdit, transfer, '2025-01-02')
   .map(row => row.change), [0, 50_000])
+assert.deepEqual(transactionBalanceChanges(pairEdit, { ...transfer, fee: 1_000 }, paired.date)
+  .map(row => row.change), [200, 0])
+
+const expense = transactionFields({ ...input, type: 'expense', asset_id: 'target' })
+const previous = { ...old, ...expense, date: onCutoff }
+const moved = { ...expense, asset_id: 'source' }
+const twoBanks = [{ ...banks[0], balance_date: '' }, banks[1]]
+const move = transactionEditSnapshot(previous, moved, twoBanks)!
+assert.deepEqual(move.guard.expected_balance_dates, { target: onCutoff, source: '' })
+assert.deepEqual(transactionBalanceChanges(move, moved, onCutoff).map(row => row.change), [-50_000, 0])
+assert.equal(transactionEditSnapshot(previous, moved, banks.slice(0, 1)), null)
+const single = transactionEditSnapshot(previous, expense, twoBanks)!
+assert.deepEqual(transactionBalanceChanges(single, { ...expense, category_id: 'other' }, onCutoff), [])
+assert.deepEqual(transactionBalanceChanges(single, { ...expense, amount: 25_000 }, onCutoff)
+  .map(row => row.change), [0])
+const noCutoff = transactionEditSnapshot({ ...previous, ...moved }, moved, twoBanks)!
+assert.deepEqual(transactionBalanceChanges(noCutoff, { ...moved, amount: 25_000 }, onCutoff)
+  .map(row => row.change), [25_000])
+assert.deepEqual(transactionBalanceChanges(noCutoff, { ...moved, type: 'income' }, onCutoff)
+  .map(row => row.change), [100_000])
 console.log('Repayment edit and balance checkpoint checks passed')

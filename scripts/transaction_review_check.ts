@@ -144,6 +144,75 @@ async function main() {
     assert.deepEqual(reduced.balance_effects, { cash: true, loan: true })
     assert.deepEqual([await balance(), await loanBalance()], [790, -10])
     console.log('Checkpoint date edits, explicit effects, replays, account changes and MCP confirmation passed')
+
+    // The transaction can be unchanged even though a checkpoint used by the preview has moved.
+    await db.executeMultiple(`
+      INSERT INTO assets (id,group_type,name,balance,balance_date) VALUES
+        ('src','bank','Source',1000,'2025-01-01'),('dst','bank','Destination',500,'2025-01-03');
+    `)
+    const entry = await posted(await POST(request('POST', { ...payload, asset_id: 'src' })), 201)
+    const move = (expected_balance_dates: unknown) => PATCH(request('PATCH', {
+      previous: entry, asset_id: 'dst', amount: 125, expected_balance_dates,
+    }, 'checkpoint-move'), target(entry))
+    const balances = async () => (await db.execute(
+      "SELECT balance FROM assets WHERE id IN ('src','dst') ORDER BY id DESC"
+    )).rows.map(row => row.balance)
+    const writes = async () => (await db.execute(
+      'SELECT (SELECT COUNT(*) FROM ledger_requests) AS receipts, (SELECT COUNT(*) FROM ledger_audit) AS audits'
+    )).rows[0]
+    const initialWrites = await writes()
+    async function rejected(dates: unknown, code: string) {
+      const res = await move(dates)
+      assert.equal(res.status, 400)
+      assert.equal((await res.json()).error_detail.code, code)
+      assert.deepEqual(await posted(await GET(request('GET'), target(entry))), entry)
+      assert.deepEqual(await balances(), [900, 500])
+      assert.deepEqual(await writes(), initialWrites)
+    }
+    const preview = { src: '2025-01-01', dst: '2025-01-03' }
+    for (const invalid of [
+      null, [], {}, { src: preview.src }, { dst: preview.dst }, { ...preview, cash: '2025-01-03' },
+      { ...preview, src: 123 }, { ...preview, dst: null }, { ...preview, dst: '2025-02-29' },
+    ]) await rejected(invalid, 'INVALID_INPUT')
+    await db.execute("UPDATE assets SET balance_date='2025-01-02' WHERE id='src'")
+    await rejected(preview, 'CHECKPOINT_CONFLICT')
+    const refreshed = { ...preview, src: '2025-01-02' }
+    await db.execute("UPDATE assets SET balance_date='' WHERE id='dst'")
+    await rejected(refreshed, 'CHECKPOINT_CONFLICT')
+    const current = { ...refreshed, dst: '' }
+    const committed = await posted(await move(current))
+    assert.deepEqual(committed.balance_effects, { dst: true })
+    assert.deepEqual(await balances(), [1000, 375])
+    const committedWrites = await writes()
+    // A lost success response must be replayed before rechecking either stale snapshot.
+    await db.execute("UPDATE assets SET balance_date='2025-01-02' WHERE id='dst'")
+    assert.deepEqual(await posted(await move(current)), committed)
+    assert.deepEqual(await balances(), [1000, 375])
+    assert.deepEqual(await writes(), committedWrites)
+    console.log('Checkpoint map validation, stale source/destination rollback and committed retries passed')
+
+    // Resetting a real checkpoint can also absorb the original payment. Only
+    // the recalculated flags may be refreshed while keeping the draft.
+    await callWorkTool('set_asset_balance', {
+      request_id: 'reset-dst', asset_id: 'dst', balance: 375, as_of: payload.date,
+    })
+    const stale = await PATCH(request('PATCH', {
+      previous: committed, expected_balance_dates: { dst: '2025-01-02' }, amount: 130,
+    }), target(committed))
+    assert.equal(stale.status, 400)
+    const detail = (await stale.json()).error_detail
+    assert.equal(detail.code, 'CHECKPOINT_CONFLICT')
+    assert.deepEqual(detail.details.balance_effects, { dst: false })
+    const refreshedEntry = { ...committed, balance_effects: detail.details.balance_effects }
+    const updated = await edit(refreshedEntry, { expected_balance_dates: { dst: payload.date }, amount: 130 })
+    assert.equal(updated.amount, 130)
+    assert.deepEqual(await balances(), [1000, 375])
+    const concurrent = await PATCH(request('PATCH', {
+      previous: committed, expected_balance_dates: { dst: '' }, note: 'another edit',
+    }), target(committed))
+    assert.equal((await concurrent.json()).error_detail.code, 'CONFLICT')
+    assert.deepEqual(await posted(await GET(request('GET'), target(updated))), updated)
+    console.log('Checkpoint flags refreshed without accepting stale transaction fields')
   } finally {
     db.close()
     await rm(dir, { recursive: true, force: true })

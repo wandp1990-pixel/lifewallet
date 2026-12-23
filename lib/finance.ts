@@ -72,6 +72,14 @@ export function getLoanRepaymentPrincipal(
   return tx.amount - (tx.fee ?? 0)
 }
 
+// Replacing a transaction reverses the original accounts as well as posting to the new ones.
+export function transactionAssetIds(
+  ...entries: Pick<Transaction, 'asset_id' | 'from_asset_id' | 'to_asset_id'>[]
+) {
+  return new Set(entries.flatMap(t => [t.asset_id, t.from_asset_id, t.to_asset_id])
+    .filter(id => typeof id === 'string' && id !== ''))
+}
+
 /**
  * 한 거래가 특정 자산(assetId) 잔액에 적용하는 부호 있는 변동량.
  * `db.ts`의 applyTransactionBalance와 동일 규칙의 단일 소스 — 한쪽을 바꾸면 반드시 같이 맞춘다.
