@@ -3,6 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { NextRequest } from 'next/server'
+import type { Transaction } from '../lib/types'
 
 async function main() {
   const dir = await mkdtemp(join(tmpdir(), 'lifewallet-transaction-review-'))
@@ -59,6 +60,90 @@ async function main() {
     assert.equal((await DELETE(request('DELETE'), legacyContext)).status, 200)
     assert.equal(await balance(), 1000)
     console.log('Transaction stale edits, deletes, retries, balances and legacy calls passed')
+
+    const { callWorkTool } = await import('../lib/work-tools')
+    await db.executeMultiple(`
+      UPDATE assets SET balance_date='2025-01-03' WHERE id='cash';
+      INSERT INTO assets (id,group_type,name,balance,balance_date) VALUES ('bank','bank','Bank',500,'2025-01-03');
+    `)
+    const target = (tx: Transaction) => ({ params: Promise.resolve({ id: tx.id }) })
+    async function posted(response: Response, status = 200): Promise<Transaction> {
+      const tx = await response.json()
+      assert.equal(response.status, status, JSON.stringify(tx))
+      return tx
+    }
+    const edit = async (previous: Transaction, changes: object, key?: string) =>
+      posted(await PATCH(request('PATCH', { previous, ...changes }, key), target(previous)))
+    async function check(tx: Transaction, applied: boolean, cash: number) {
+      const saved = await posted(await GET(request('GET'), target(tx)))
+      assert.deepEqual(saved, tx)
+      assert.deepEqual(saved.balance_effects, { [tx.asset_id]: applied })
+      assert.equal(await balance(), cash)
+    }
+
+    // Explicitly excluded from the checkpoint, so the expense still affects today's balance.
+    const excluded = await posted(await POST(request('POST', { ...payload, balance_excluded_asset_ids: ['cash'] })), 201)
+    await check(excluded, true, 900)
+    const backdate = () => edit(excluded, { date: '2025-01-02', month_start_day: 1 }, 'backdate')
+    const earlier = await backdate()
+    assert.deepEqual(await backdate(), earlier)
+    await check(earlier, true, 900)
+    // MCP still asks for per-asset confirmation when moving to another pre-checkpoint date.
+    await assert.rejects(callWorkTool('update_transaction', {
+      transaction_id: earlier.id, request_id: 'confirm-earlier', changes: { date: '2025-01-01' },
+    }), { code: 'BALANCE_CONFIRMATION_REQUIRED' })
+    await check(earlier, true, 900)
+    const resized = await edit(earlier, { amount: 250 })
+    await check(resized, true, 750)
+    const onCutoff = await edit(resized, { date: payload.date, amount: 300 })
+    await check(onCutoff, true, 700)
+    const erase = () => DELETE(request('DELETE', { previous: onCutoff }, 'erase'), target(onCutoff))
+    assert.equal((await erase()).status, 200)
+    assert.equal((await erase()).status, 200)
+    assert.equal(await balance(), 1000)
+
+    // Included expenses stay absorbed until crossing the checkpoint. Changing assets must
+    // not carry a cash-specific exclusion over to the new account.
+    const included = await posted(await POST(request('POST', { ...payload, balance_included_asset_ids: ['cash'] })), 201)
+    const before = await edit(included, { date: '2025-01-01', amount: 200 })
+    await check(before, false, 1000)
+    const after = await edit(before, { date: '2025-01-04' })
+    await check(after, true, 800)
+    const back = await edit(after, { date: payload.date })
+    await check(back, false, 1000)
+    const override = await edit(back, { date: '2025-01-02', balance_excluded_asset_ids: ['cash'] })
+    await check(override, true, 800)
+    const moved = await edit(override, { asset_id: 'bank', date: '2025-01-01' })
+    await check(moved, false, 1000)
+    assert.equal((await db.execute("SELECT balance FROM assets WHERE id='bank'")).rows[0].balance, 500)
+    const bankBalance = async () => (await db.execute("SELECT balance FROM assets WHERE id='bank'")).rows[0].balance
+    const transfer = await posted(await POST(request('POST', {
+      type: 'transfer', from_asset_id: 'cash', to_asset_id: 'bank', date: '2025-01-01', amount: 100, fee: 10,
+      balance_excluded_asset_ids: ['cash'], balance_included_asset_ids: ['bank'],
+    })), 201)
+    const corrected = await edit(transfer, { date: payload.date, amount: 120, fee: 20 })
+    assert.deepEqual(corrected.balance_effects, { cash: true, bank: false })
+    assert.deepEqual([await balance(), await bankBalance()], [860, 500])
+    const later = await edit(corrected, { date: '2025-01-04' })
+    assert.deepEqual([await balance(), await bankBalance()], [860, 620])
+    assert.equal((await DELETE(request('DELETE', { previous: later }), target(later))).status, 200)
+    assert.deepEqual([await balance(), await bankBalance()], [1000, 500])
+
+    await db.execute("INSERT INTO assets (id,group_type,name,balance,balance_date) VALUES ('loan','loan','Loan',-200,'2025-01-03')")
+    const loanBalance = async () => (await db.execute("SELECT balance FROM assets WHERE id='loan'")).rows[0].balance
+    const payment = await posted(await POST(request('POST', {
+      type: 'loan_repayment', from_asset_id: 'cash', to_asset_id: 'loan', date: '2025-01-01', amount: 220, fee: 20,
+      balance_excluded_asset_ids: ['cash', 'loan'],
+    })), 201)
+    assert.deepEqual([await balance(), await loanBalance()], [780, 0])
+    const tooMuch = await PATCH(request('PATCH', { previous: payment, date: payload.date, amount: 221 }), target(payment))
+    assert.equal(tooMuch.status, 400)
+    assert.equal((await tooMuch.json()).error_detail.code, 'INVALID_TRANSACTION')
+    assert.deepEqual([await balance(), await loanBalance()], [780, 0])
+    const reduced = await edit(payment, { date: payload.date, amount: 210 })
+    assert.deepEqual(reduced.balance_effects, { cash: true, loan: true })
+    assert.deepEqual([await balance(), await loanBalance()], [790, -10])
+    console.log('Checkpoint date edits, explicit effects, replays, account changes and MCP confirmation passed')
   } finally {
     db.close()
     await rm(dir, { recursive: true, force: true })

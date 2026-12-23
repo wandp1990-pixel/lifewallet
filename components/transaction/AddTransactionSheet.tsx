@@ -1,6 +1,7 @@
 'use client'
 
 import { useTransactionDelete } from '@/components/transaction/useTransactionDelete'
+import DateBalancePreview from './DateBalancePreview'
 import { useLedgerRequest } from '@/lib/use-ledger-request'
 
 import { useState, useEffect, useLayoutEffect } from 'react'
@@ -527,6 +528,9 @@ export default function AddTransactionSheet({ open, onClose, recurringList, mont
                 className="px-3 py-2 text-[13px] font-semibold text-[var(--color-primary)] bg-[var(--color-primary-subtle)] rounded-xl shrink-0"
               >오늘</button>
             </div>
+            {mode === 'edit' && initial && isValid && (
+              <DateBalancePreview original={initial} fields={fields} date={date} assets={assets} />
+            )}
 
             {/* 내용 */}
             <div className="flex items-center gap-3 py-3">

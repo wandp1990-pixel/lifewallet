@@ -5,6 +5,7 @@ import type { Transaction as DbTransaction, InValue } from '@libsql/client'
 import db, { initDb, rowToAsset } from './db'
 import {
   assetBalanceDelta,
+  balanceEffectAfterEdit,
   isDebtAssetType,
   validateTransactionInput,
   transactionAffectsBalance,
@@ -376,17 +377,6 @@ export async function saveTransaction(
   const pending = []
   for (const id of affectedIds) {
     const asset = await requireRow(tx, 'assets', id)
-    const prior =
-      old &&
-      old.date === next.date &&
-      [old.asset_id, old.from_asset_id, old.to_asset_id].includes(id)
-        ? (
-            await tx.execute({
-              sql: 'SELECT applied FROM ledger_balance_effects WHERE transaction_id=? AND asset_id=?',
-              args: [old.id, id],
-            })
-          ).rows[0]
-        : null
     const normallyApplied = !asset.balance_date || next.date > asset.balance_date
     if (balance_included_asset_ids.includes(id)) {
       if (normallyApplied)
@@ -397,7 +387,6 @@ export async function saveTransaction(
         )
       effects[id] = false
     } else if (balance_excluded_asset_ids.includes(id)) effects[id] = true
-    else if (prior) effects[id] = Boolean(prior.applied)
     else if (
       !normallyApplied &&
       requireConfirmation &&
@@ -413,7 +402,8 @@ export async function saveTransaction(
         balance_date: asset.balance_date,
         transaction_date: next.date,
       })
-    else effects[id] = normallyApplied
+    // selectTransaction loaded the persisted effects inside this write transaction.
+    else effects[id] = balanceEffectAfterEdit(next.date, { id, balance_date: asset.balance_date }, old)
   }
   if (pending.length)
     fail(

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { transactionFields, validateFormTransaction } from '../components/transaction/transactionFields'
+import { dateBalanceChanges, transactionFields, validateFormTransaction } from '../components/transaction/transactionFields'
 import { assetBalanceDelta } from '../lib/finance'
 
 // Hidden inputs from a previous tab must not leak into the submitted transaction.
@@ -42,4 +42,22 @@ assert.equal(validateFormTransaction(loan, '2025-01-01', assets, []), null)
 const included = { ...old, date: '2025-01-01', balance_effects: { target: false } }
 assert.ok(validateFormTransaction(loan, old.date, assets, [], included))
 assert.equal(assets[1].balance, 0)
+const applied = { ...old, date: '2024-12-31', balance_effects: { source: true, target: true } }
+const onCutoff = '2025-01-01'
+assert.equal(validateFormTransaction(loan, onCutoff, assets, [], applied), null)
+assert.ok(validateFormTransaction({ ...loan, amount: loan.amount + 1 }, onCutoff, assets, [], applied))
+const accounts = assets.map(asset => ({ ...asset, name: asset.id }))
+const changes = (prior: typeof applied, fields: typeof loan, date = onCutoff) =>
+  dateBalanceChanges(prior, fields, date, accounts).map(row => row.change)
+assert.deepEqual(changes(applied, loan), [0, 0])
+assert.deepEqual(changes(applied, { ...loan, amount: 45_000, fee: 1_000 }), [5_000, 4_800])
+const absorbed = { ...applied, balance_effects: { source: true, target: false } }
+assert.deepEqual(changes(absorbed, loan, '2025-01-02'), [0, -48_800])
+assert.deepEqual(changes(applied, loan, applied.date), [])
+const banks = accounts.map(a => ({ ...a, group_type: 'bank' as const, balance_date: onCutoff }))
+const paired = { ...absorbed, ...transfer }
+assert.deepEqual(dateBalanceChanges(paired, { ...transfer, fee: 1_000 }, onCutoff, banks)
+  .map(row => row.change), [200, 0])
+assert.deepEqual(dateBalanceChanges(paired, transfer, '2025-01-02', banks)
+  .map(row => row.change), [0, 50_000])
 console.log('Repayment edit and balance checkpoint checks passed')
