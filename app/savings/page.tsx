@@ -3,6 +3,8 @@
 import { useState, useMemo } from 'react'
 import { Plus, PiggyBank } from 'lucide-react'
 import { useStore } from '@/lib/store'
+import { useLedgerRequest } from '@/lib/use-ledger-request'
+import ConfirmDialog from '@/components/ui/ConfirmDialog'
 import { savingsProgress } from '@/lib/savings'
 import { formatAmount } from '@/lib/utils'
 import SavingsGoalCard from '@/components/savings/SavingsGoalCard'
@@ -10,7 +12,11 @@ import SavingsGoalForm from '@/components/savings/SavingsGoalForm'
 import type { SavingsGoal } from '@/lib/types'
 
 export default function SavingsPage() {
-  const { savingsGoals, ready } = useStore()
+  const { savingsGoals, ready, deleteSavingsGoal, refreshSavingsGoals } = useStore()
+  const request = useLedgerRequest()
+  const [deleteTarget, setDeleteTarget] = useState<SavingsGoal | null>(null)
+  const [deleting, setDeleting] = useState(false)
+  const [deleteError, setDeleteError] = useState('')
   const [formOpen, setFormOpen] = useState(false)
   const [editing, setEditing] = useState<SavingsGoal | null>(null)
 
@@ -35,6 +41,32 @@ export default function SavingsPage() {
   function handleClose() {
     setFormOpen(false)
     setEditing(null)
+  }
+
+  async function handleDelete() {
+    if (!deleteTarget || deleting) return
+    setDeleting(true)
+    setDeleteError('')
+    try {
+      const res = await request(`/api/savings/${encodeURIComponent(deleteTarget.id)}`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ previous: deleteTarget }),
+      })
+      const data = await res.json()
+      if (!res.ok || data?.ok !== true) {
+        if (res.status === 404 || data?.error_detail?.code === 'CONFLICT') void refreshSavingsGoals()
+        setDeleteError(res.status < 500 && typeof data?.error === 'string'
+          ? data.error : '목표 삭제를 확인하지 못했습니다. 다시 시도해 주세요.')
+        return
+      }
+      deleteSavingsGoal(deleteTarget.id)
+      setDeleteTarget(null)
+    } catch {
+      setDeleteError('삭제 결과를 확인하지 못했습니다. 다시 시도해 주세요.')
+    } finally {
+      setDeleting(false)
+    }
   }
 
   if (!ready) {
@@ -108,12 +140,23 @@ export default function SavingsPage() {
         ) : (
           <div className="space-y-3">
             {sorted.map(goal => (
-              <SavingsGoalCard key={goal.id} goal={goal} onEdit={openEdit} />
+              <SavingsGoalCard key={goal.id} goal={goal} onEdit={openEdit} onDelete={setDeleteTarget} />
             ))}
           </div>
         )}
       </div>
 
+      <ConfirmDialog
+        open={!!deleteTarget}
+        title="목표를 삭제할까요?"
+        description={deleteError
+          ? <p role="alert" className="text-[var(--color-expense)]">{deleteError}</p>
+          : `“${deleteTarget?.name}” 목표가 삭제됩니다.`}
+        confirmLabel="삭제"
+        loading={deleting}
+        onConfirm={handleDelete}
+        onClose={() => { setDeleteError(''); setDeleteTarget(null) }}
+      />
       <SavingsGoalForm open={formOpen} onClose={handleClose} editing={editing} />
     </>
   )

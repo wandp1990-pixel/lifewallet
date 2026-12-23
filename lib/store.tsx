@@ -23,6 +23,7 @@ interface StoreActions {
 
   updateBudgets: (year: number, month: number, changes: BudgetChange[]) => void
 
+  refreshSavingsGoals: () => Promise<void>
   addSavingsGoal: (g: SavingsGoal) => void
   updateSavingsGoal: (g: SavingsGoal) => void
   deleteSavingsGoal: (id: string) => void
@@ -122,7 +123,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       budgets: applyBudgetChanges(s.budgets, year, month, changes),
     })),
 
-    addSavingsGoal: (g) => change(['savingsGoals'], s => ({ ...s, savingsGoals: [...s.savingsGoals, g] })),
+    refreshSavingsGoals: loader.refreshSavingsGoals,
+    addSavingsGoal: (g) => change(['savingsGoals'], s => ({
+      ...s, savingsGoals: [...s.savingsGoals.filter(item => item.id !== g.id), g],
+    })),
     updateSavingsGoal: (g) => change(['savingsGoals'], s => ({ ...s, savingsGoals: s.savingsGoals.map(x => x.id === g.id ? g : x) })),
     deleteSavingsGoal: (id) => change(['savingsGoals'], s => ({ ...s, savingsGoals: s.savingsGoals.filter(x => x.id !== id) })),
 

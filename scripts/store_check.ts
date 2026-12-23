@@ -45,6 +45,9 @@ async function main() {
   await delay(15)
   assert.deepEqual(calls.slice(count), ['/api/memos'])
   assert.deepEqual(state.failedLoads, [])
+  const beforeGoalRefresh = calls.length
+  await loader.refreshSavingsGoals()
+  assert.deepEqual(calls.slice(beforeGoalRefresh), ['/api/savings'])
   loader.dispose()
 
   // Older balance reads finishing after a newer read or save cannot replace it.

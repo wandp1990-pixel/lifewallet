@@ -8,7 +8,11 @@ import { generateId } from '@/lib/utils'
 import { requireRecurringDay } from './validation'
 
 export function rowToRecurring(row: Record<string, unknown>): RecurringTransaction {
-  return { ...row, enabled: Boolean(row.enabled) } as RecurringTransaction
+  const { months, ...template } = row
+  return {
+    ...template, enabled: Boolean(row.enabled),
+    ...(typeof months === 'string' && { applied_months: months.split(',') }),
+  } as RecurringTransaction
 }
 
 async function findTemplate(id: string, client: LedgerTx | typeof db) {
@@ -46,6 +50,15 @@ export async function saveTemplate(req: Request, id?: string) {
     }
 
     const next = { day_of_month: 1, enabled: true, last_applied_month: '', ...current, ...fields }
+    // Legacy clients can send a last-applied marker on edit. Preserve earlier applications.
+    if (current && fields.last_applied_month !== undefined && fields.last_applied_month !== current.last_applied_month) {
+      if (fields.last_applied_month < current.last_applied_month)
+        fail('CONFLICT', '이미 적용된 반복 거래의 마지막 적용 월은 앞당길 수 없습니다.')
+      await tx.execute({
+        sql: 'INSERT OR IGNORE INTO recurring_applications (recurring_id, month) VALUES (?, ?)',
+        args: [current.id, fields.last_applied_month],
+      })
+    }
     requireRecurringDay(next.day_of_month)
     // Use the same amount, fee, transaction type and text rules as the eventual ledger entry.
     // The actual date is chosen only when applying the template.

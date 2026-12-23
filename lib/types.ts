@@ -127,5 +127,6 @@ export interface RecurringTransaction {
   day_of_month: number
   enabled: boolean
   last_applied_month: string
+  applied_months?: string[]
   created_at: string
 }

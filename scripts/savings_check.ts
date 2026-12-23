@@ -20,9 +20,12 @@ async function main() {
   const { default: db } = await import('../lib/db')
   const { GET, POST } = await import('../app/api/savings/route')
   const { PATCH, DELETE } = await import('../app/api/savings/[id]/route')
-  const request = (method: string, body?: unknown) => new NextRequest('http://localhost/api/savings', {
+  const request = (method: string, body?: unknown, key?: string) => new NextRequest('http://localhost/api/savings', {
     method,
-    headers: { authorization: 'Bearer ' + process.env.WORK_MCP_TOKEN, 'Content-Type': 'application/json' },
+    headers: {
+      authorization: 'Bearer ' + process.env.WORK_MCP_TOKEN, 'Content-Type': 'application/json',
+      ...(key && { 'Idempotency-Key': key }),
+    },
     body: JSON.stringify(body),
   })
   const list = async () => (await GET(request('GET'))).json()
@@ -30,11 +33,7 @@ async function main() {
     assert.deepEqual(await list(), [])
     await db.execute("INSERT INTO assets (id,group_type,name,balance) VALUES ('s','savings','s',3500)")
     const input = { name: '  test  ', target_amount: 1000, current_amount: 999, target_date: '2028-02-29', asset_id: 's' }
-    const createRequest = () => {
-      const req = request('POST', input)
-      req.headers.set('Idempotency-Key', 'test-goal-retry')
-      return req
-    }
+    const createRequest = () => request('POST', input, 'test-goal-retry')
     const create = await POST(createRequest())
     assert.equal(create.status, 201)
     const goal = await create.json()
@@ -42,7 +41,8 @@ async function main() {
     assert.equal(goal.name, 'test')
     assert.equal(goal.current_amount, 999)
     const context = { params: Promise.resolve({ id: goal.id }) }
-    const patch = (fields: object) => PATCH(request('PATCH', fields), context)
+    const patch = (fields: object, key?: string) => PATCH(request('PATCH', fields, key), context)
+    const remove = (body?: unknown, key?: string) => DELETE(request('DELETE', body, key), context)
     for (const invalid of [
       { name: '  ' }, { target_amount: 0 }, { target_amount: '10' }, { target_amount: null },
       { current_amount: -1 }, { current_amount: 1.5 }, { target_date: '2027-02-29' },
@@ -55,13 +55,45 @@ async function main() {
     assert.deepEqual(await list(), [goal])
     const changes = { current_amount: 1100, asset_id: '', target_date: '' }
     assert.deepEqual(await (await patch(changes)).json(), { ...goal, ...changes })
-    assert.deepEqual(await list(), [{ ...goal, ...changes }])
-    assert.equal((await db.execute('SELECT balance FROM assets')).rows[0].balance, 3500)
-    assert.equal((await DELETE(request('DELETE'), context)).status, 200)
-    assert.equal((await DELETE(request('DELETE'), context)).status, 404)
+    const latest = { ...goal, ...changes }
+    assert.deepEqual(await list(), [latest])
+    for (const res of [
+      await patch({ previous: goal, current_amount: goal.current_amount, name: 'stale' }),
+      await remove({ previous: goal }),
+      await remove({ previous: null }),
+    ]) {
+      assert.equal(res.status, 400)
+      assert.equal((await res.json()).error_detail.code, 'CONFLICT')
+    }
+    assert.equal((await remove({ id: goal.id })).status, 400)
+    assert.deepEqual(await list(), [latest])
+
+    const edit = { previous: latest, name: 'updated', memo: 'private memo' }
+    const update = () => patch(edit, 'edit-goal')
+    const edited = await (await update()).json()
+    assert.deepEqual(edited, { ...latest, name: edit.name, memo: edit.memo })
+    assert.equal((await patch({ ...edit, name: 'different' }, 'edit-goal')).status, 400)
+    const final = { ...edited, current_amount: 1300 }
+    assert.deepEqual(await (await patch({ previous: edited, current_amount: 1300 })).json(), final)
+    // Lost responses must not reapply old fields or return a stale balance.
+    assert.deepEqual(await (await POST(createRequest())).json(), final)
+    assert.deepEqual(await (await update()).json(), final)
+    assert.deepEqual(await list(), [final])
+    assert.equal((await remove({ previous: edited })).status, 400)
+    const del = () => remove({ previous: final }, 'delete-goal')
+    assert.equal((await del()).status, 200)
+    assert.equal((await del()).status, 200)
+    assert.equal((await remove()).status, 404)
     assert.equal((await patch({ memo: 'gone' })).status, 404)
+    assert.equal((await POST(createRequest())).status, 404)
+    assert.equal((await update()).status, 404)
     assert.deepEqual(await list(), [])
-    console.log('Savings goal checks passed')
+    const legacy = await (await POST(request('POST', input))).json()
+    assert.equal((await DELETE(request('DELETE'), { params: Promise.resolve({ id: legacy.id }) })).status, 200)
+    assert.equal((await db.execute('SELECT balance FROM assets')).rows[0].balance, 3500)
+    const receipts = (await db.execute('SELECT response_json FROM ledger_requests')).rows
+    assert.doesNotMatch(JSON.stringify(receipts), /private memo/)
+    console.log('Savings goal validation, stale edit/delete, compatibility and retry checks passed')
   } finally {
     db.close()
     await rm(dir, { recursive: true, force: true })

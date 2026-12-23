@@ -3,8 +3,9 @@ import { NextRequest, NextResponse } from 'next/server'
 import db, { initDb } from '@/lib/db'
 import { transactionRange } from '@/lib/transaction-range'
 import { ledgerWrite, saveTransaction, withBalanceEffects } from '@/lib/ledger-service'
-import { fail } from '@/lib/ledger-errors'
-import { getDisplayMonth } from '@/lib/monthStart'
+import { fail, ledgerDate } from '@/lib/ledger-errors'
+import { recurringMonth } from '@/lib/recurring'
+import { claimRecurringMonth } from '../recurring/application'
 import { requireMonthStartDay } from '../recurring/validation'
 
 export const dynamic = 'force-dynamic'
@@ -56,15 +57,9 @@ async function handlePOST(req: NextRequest) {
     const { recurring_id, month_start_day, ...fields } = body
     requireMonthStartDay(month_start_day)
     if (typeof recurring_id !== 'string' || !recurring_id) fail('INVALID_TARGET', '반복 거래를 선택해주세요.')
-    const saved = await saveTransaction(tx, requestKeyValue, fields)
-    const { year, month } = getDisplayMonth(new Date(`${saved.transaction.date}T00:00:00`), month_start_day)
-    const monthKey = `${year}-${String(month).padStart(2, '0')}`
-    const updated = await tx.execute({
-      sql: 'UPDATE recurring_transactions SET last_applied_month=? WHERE id=? AND enabled=1',
-      args: [monthKey, recurring_id],
-    })
-    if (!updated.rowsAffected) fail('INVALID_TARGET', '사용할 수 없는 반복 거래입니다. 목록을 새로고침해주세요.')
-    return saved
+    const month = recurringMonth(ledgerDate(fields.date, 'date'), month_start_day)
+    await claimRecurringMonth(tx, recurring_id, month)
+    return saveTransaction(tx, requestKeyValue, fields)
   })
   return NextResponse.json(result.transaction, { status: 201 })
 }

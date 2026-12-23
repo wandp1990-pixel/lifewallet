@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState, useLayoutEffect } from 'react'
 import { useLedgerRequest } from '@/lib/use-ledger-request'
 import { useStore } from '@/lib/store'
 import SlideUpSheet from '@/components/ui/SlideUpSheet'
@@ -15,7 +15,7 @@ interface Props {
 
 export default function SavingsGoalForm({ open, onClose, editing, defaultAssetId }: Props) {
   const request = useLedgerRequest()
-  const { assets, addSavingsGoal, updateSavingsGoal } = useStore()
+  const { assets, addSavingsGoal, updateSavingsGoal, refreshSavingsGoals } = useStore()
   const [name, setName] = useState('')
   const [targetAmount, setTargetAmount] = useState('')
   const [currentAmount, setCurrentAmount] = useState('')
@@ -25,7 +25,8 @@ export default function SavingsGoalForm({ open, onClose, editing, defaultAssetId
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
 
-  useEffect(() => {
+  // 다시 열 때 이전 편집값과 최신 목표가 한 프레임이라도 섞이지 않도록 한다.
+  useLayoutEffect(() => {
     if (open) {
       setError('')
       setName(editing?.name ?? '')
@@ -51,24 +52,26 @@ export default function SavingsGoalForm({ open, onClose, editing, defaultAssetId
     setError('')
     setSaving(true)
     try {
-      const res = await request(editing ? `/api/savings/${editing.id}` : '/api/savings', {
+      const res = await request(editing ? `/api/savings/${encodeURIComponent(editing.id)}` : '/api/savings', {
         method: editing ? 'PATCH' : 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          ...(editing && { previous: editing }),
           name: name.trim(), target_amount: target, current_amount: current,
           target_date: targetDate, asset_id: assetId, memo: memo.trim(),
         }),
       })
       const data = await res.json()
       if (!res.ok || !data?.id || (editing && data.id !== editing.id)) {
-        setError(res.status < 500 && typeof data?.error === 'string' ? data.error : '목표 저장을 확인하지 못했습니다. 목록을 새로고침해 주세요.')
+        if (res.status === 404 || data?.error_detail?.code === 'CONFLICT') void refreshSavingsGoals()
+        setError(res.status < 500 && typeof data?.error === 'string' ? data.error : '목표 저장을 확인하지 못했습니다. 같은 내용으로 다시 시도해 주세요.')
         return
       }
       if (editing) updateSavingsGoal(data)
       else addSavingsGoal(data)
       onClose()
     } catch {
-      setError('저장 결과를 확인하지 못했습니다. 다시 저장하기 전에 목록을 새로고침해 주세요.')
+      setError('저장 결과를 확인하지 못했습니다. 같은 내용으로 다시 시도해 주세요.')
     } finally {
       setSaving(false)
     }
@@ -79,7 +82,7 @@ export default function SavingsGoalForm({ open, onClose, editing, defaultAssetId
 
   return (
     <SlideUpSheet open={open} onClose={() => { if (!saving) onClose() }} title={editing ? '목표 수정' : '목표 추가'}>
-      <form onSubmit={handleSubmit} className="space-y-4">
+      <form inert={saving} onSubmit={handleSubmit} className="space-y-4">
         <div>
           <label className={labelCls}>목표 이름 *</label>
           <input className={inputCls} value={name} onChange={e => setName(e.target.value)} placeholder="예: 비상금, 제주도 여행" required />
