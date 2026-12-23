@@ -1,6 +1,7 @@
 'use client'
 
 import { useTransactionDelete } from '@/components/transaction/useTransactionDelete'
+import DateBalancePreview from './DateBalancePreview'
 import { useLedgerRequest } from '@/lib/use-ledger-request'
 import { parseWonInput, wonInputProps } from '@/lib/won-input'
 
@@ -141,24 +142,24 @@ export default function TransactionForm({ mode, initial, transactionId, wishlist
 
   const amount = parseWonInput(form.amount)
   const fee = showFromTo ? parseWonInput(form.fee) : 0
+  const fields = amount === null || fee === null ? null : transactionFields({
+    type: form.type,
+    amount,
+    category_id: form.categoryId,
+    asset_id: form.assetId,
+    from_asset_id: form.fromAssetId,
+    to_asset_id: form.toAssetId,
+    fee,
+  })
+  const fieldError = fields && validateFormTransaction(fields, form.date, assets, categories, mode === 'edit' ? initial : undefined)
 
   async function submit(continueAfter: boolean) {
     if (busy) return
-    if (amount === null || fee === null) {
+    if (!fields) {
       setError(amount === null ? '금액은 1원 이상 100조 원 이하의 정수로 입력해주세요.' : '수수료와 이자는 0 이상 100조 원 이하의 정수로 입력해주세요.')
       return
     }
-    const fields = transactionFields({
-      type: form.type,
-      amount,
-      category_id: form.categoryId,
-      asset_id: form.assetId,
-      from_asset_id: form.fromAssetId,
-      to_asset_id: form.toAssetId,
-      fee,
-    })
-    const errMsg = validateFormTransaction(fields, form.date, assets, categories, mode === 'edit' ? initial : undefined)
-    if (errMsg) { setError(errMsg); return }
+    if (fieldError) { setError(fieldError); return }
 
     setSaving(true)
     setError('')
@@ -273,15 +274,16 @@ export default function TransactionForm({ mode, initial, transactionId, wishlist
 
         {/* 금액 */}
         <div>
-          <label className="text-xs font-medium text-[var(--color-text-sub)] mb-1.5 block">금액</label>
+          <label htmlFor="transaction-amount" className="text-xs font-medium text-[var(--color-text-sub)] mb-1.5 block">금액</label>
           <div className="flex items-center gap-2 rounded-xl px-4 focus-within:outline focus-within:outline-[var(--color-primary)] transition-colors" style={{ background: 'rgba(0,23,51,0.02)', border: '1px solid rgba(2,32,71,0.05)' }}>
             <input
+              id="transaction-amount"
               type="text"
               inputMode="numeric"
               {...wonInputProps(form.amount, value => set('amount', value))}
               aria-invalid={amount === null}
               placeholder="0"
-              className="flex-1 text-right text-[28px] font-bold text-[var(--color-text)] bg-transparent py-4 outline-none placeholder:text-[var(--color-text-placeholder)]"
+              className={`min-w-0 flex-1 text-right leading-[42px] font-bold text-[var(--color-text)] bg-transparent py-4 outline-none placeholder:text-[var(--color-text-placeholder)] ${form.amount.length > 12 ? 'text-[18px]' : 'text-[28px]'}`}
             />
             <span className="text-lg font-bold text-[var(--color-text-sub)] shrink-0">원</span>
           </div>
@@ -305,6 +307,9 @@ export default function TransactionForm({ mode, initial, transactionId, wishlist
               오늘
             </button>
           </div>
+          {mode === 'edit' && fields && !fieldError && (
+            <DateBalancePreview original={initial} fields={fields} date={form.date} assets={assets} />
+          )}
         </div>
 
         {/* 자산 (수입/지출) */}
@@ -372,7 +377,7 @@ export default function TransactionForm({ mode, initial, transactionId, wishlist
                 {...wonInputProps(form.fee, value => set('fee', value))}
                 aria-invalid={fee === null}
                 placeholder="0"
-                className="flex-1 text-right text-[16px] text-[var(--color-text)] bg-transparent py-2.5 outline-none placeholder:text-[var(--color-text-placeholder)]"
+                className="min-w-0 flex-1 text-right text-[16px] text-[var(--color-text)] bg-transparent py-2.5 outline-none placeholder:text-[var(--color-text-placeholder)]"
               />
               <span className="text-sm text-[var(--color-text-sub)] shrink-0">원</span>
             </div>

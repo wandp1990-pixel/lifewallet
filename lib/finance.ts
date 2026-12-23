@@ -107,6 +107,20 @@ export function transactionAffectsBalance(tx: Pick<Transaction, 'date' | 'balanc
   return tx.balance_effects?.[asset.id] ?? (!asset.balance_date || tx.date > asset.balance_date)
 }
 
+// A payment explicitly excluded from a checkpoint still affects the balance
+// after a date correction within that checkpoint. Evaluate each account separately.
+export function balanceEffectAfterEdit(
+  date: string,
+  asset: Pick<Asset, 'id' | 'balance_date'>,
+  old?: Transaction,
+) {
+  if (old && [old.asset_id, old.from_asset_id, old.to_asset_id].includes(asset.id) &&
+      (old.date === date || (old.date <= asset.balance_date && date <= asset.balance_date))) {
+    return transactionAffectsBalance(old, asset)
+  }
+  return transactionAffectsBalance({ date }, asset)
+}
+
 export interface LoanPayoffEstimate {
   balance: number
   monthlyInterest: number
