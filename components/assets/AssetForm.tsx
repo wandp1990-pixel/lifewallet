@@ -2,7 +2,7 @@
 
 import { useLedgerRequest } from '@/lib/use-ledger-request'
 import { parseWonInput, wonInputProps } from '@/lib/won-input'
-import { useEffect, useState } from 'react'
+import { useLayoutEffect, useState } from 'react'
 import { Trash2 } from 'lucide-react'
 import SlideUpSheet from '@/components/ui/SlideUpSheet'
 import ConfirmDialog from '@/components/ui/ConfirmDialog'
@@ -197,7 +197,7 @@ export default function AssetForm({ open, onClose, editing }: Props) {
 
   // 폼은 페이지 마운트 시점이 아니라 "열린 시점"의 자산 값으로 시작해야 한다.
   // 닫혀 있는 동안 거래로 잔액이 바뀌어도 낡은 값이 남지 않도록 열릴 때마다 재동기화. → DESIGN.md LF7
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return
     setForm(editing ? assetToForm(editing) : { ...DEFAULT_FORM, balance_date: todayStr() })
     setOriginal(editing)
