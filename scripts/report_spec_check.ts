@@ -258,7 +258,7 @@ console.log('저축 목표 회계월과 다음 달 지출 전망')
     recurringTransactions: [recurring],
     savingsGoals: [goal, { ...goal, id: 'g2', target_date: '2026-01-25' }],
     wishlist: [false, true].map(done => ({
-      id: String(done), name: 'wish', type: 'wish' as const, price: 200, priority: 2 as const, target_date: '2026-01-25', is_done: done, memo: '', created_at: '',
+      id: String(done), name: 'wish', type: 'wish' as const, price: 200, priority: 2 as const, target_date: '2026-01-25', is_done: done, revision: 0, memo: '', created_at: '',
     })),
   })
   const report = buildMonthlyReport(input)

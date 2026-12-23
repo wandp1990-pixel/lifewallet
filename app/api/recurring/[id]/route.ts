@@ -13,6 +13,7 @@ async function handlePATCH(req: NextRequest, { params }: { params: Promise<{ id:
 async function handleDELETE(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params
   await ledgerWrite('app.delete_recurring', requestKey(req), { id }, async tx => {
+    await tx.execute({ sql: 'DELETE FROM recurring_entries WHERE recurring_id=?', args: [id] })
     await tx.execute({ sql: 'DELETE FROM recurring_applications WHERE recurring_id=?', args: [id] })
     await tx.execute({ sql: 'DELETE FROM recurring_transactions WHERE id=?', args: [id] })
     return { template_id: id }

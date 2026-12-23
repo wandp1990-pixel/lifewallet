@@ -28,6 +28,7 @@ interface StoreActions {
   updateSavingsGoal: (g: SavingsGoal) => void
   deleteSavingsGoal: (id: string) => void
 
+  refreshWishlist: () => Promise<void>
   addWishlistItem: (w: WishlistItem) => void
   updateWishlistItem: (w: WishlistItem) => void
   deleteWishlistItem: (id: string) => void
@@ -130,7 +131,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     updateSavingsGoal: (g) => change(['savingsGoals'], s => ({ ...s, savingsGoals: s.savingsGoals.map(x => x.id === g.id ? g : x) })),
     deleteSavingsGoal: (id) => change(['savingsGoals'], s => ({ ...s, savingsGoals: s.savingsGoals.filter(x => x.id !== id) })),
 
-    addWishlistItem: (w) => change(['wishlist'], s => ({ ...s, wishlist: [...s.wishlist, w] })),
+    refreshWishlist: loader.refreshWishlist,
+    addWishlistItem: (w) => change(['wishlist'], s => ({ ...s, wishlist: [...s.wishlist.filter(item => item.id !== w.id), w] })),
     updateWishlistItem: (w) => change(['wishlist'], s => ({ ...s, wishlist: s.wishlist.map(x => x.id === w.id ? w : x) })),
     deleteWishlistItem: (id) => change(['wishlist'], s => ({ ...s, wishlist: s.wishlist.filter(x => x.id !== id) })),
 

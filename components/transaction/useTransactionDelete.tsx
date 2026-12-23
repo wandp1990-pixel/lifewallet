@@ -2,11 +2,13 @@
 
 import { useState } from 'react'
 import type { Transaction } from '@/lib/types'
+import { useStore } from '@/lib/store'
 import { useLedgerRequest } from '@/lib/use-ledger-request'
 import { formatAmount } from '@/lib/utils'
 
 export function useTransactionDelete(onDeleted: (id: string) => void) {
   const ledgerRequest = useLedgerRequest()
+  const { recurringChanged } = useStore()
   // Freeze the original transaction when opening the dialog, even if the list refreshes.
   const [target, setTarget] = useState<Transaction | null>(null)
   const [deleting, setDeleting] = useState(false)
@@ -27,6 +29,7 @@ export function useTransactionDelete(onDeleted: (id: string) => void) {
         setError(res.status < 500 && typeof result?.error === 'string' ? result.error : '삭제 결과를 확인하지 못했습니다. 다시 시도해주세요.')
         return
       }
+      if (result.recurring_released) recurringChanged()
       setTarget(null)
       onDeleted(target.id)
     } catch {

@@ -89,6 +89,7 @@ export interface WishlistItem {
   priority: 1 | 2 | 3
   target_date: string
   is_done: boolean
+  revision: number
   memo: string
   created_at: string
 }

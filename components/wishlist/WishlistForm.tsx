@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState, useLayoutEffect } from 'react'
 import { useWishlistMutation } from './useWishlistMutation'
 import SlideUpSheet from '@/components/ui/SlideUpSheet'
 import type { WishlistItem } from '@/lib/types'
@@ -13,6 +13,7 @@ interface Props {
 
 export default function WishlistForm({ open, onClose, editing }: Props) {
   const { save, saving, error, setError } = useWishlistMutation()
+  const [original, setOriginal] = useState<WishlistItem | null>(null)
   const [name, setName] = useState('')
   const [type, setType] = useState<'wish' | 'event'>('wish')
   const [price, setPrice] = useState('')
@@ -20,8 +21,9 @@ export default function WishlistForm({ open, onClose, editing }: Props) {
   const [targetDate, setTargetDate] = useState('')
   const [memo, setMemo] = useState('')
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (open) {
+      setOriginal(editing ?? null)
       setError('')
       setName(editing?.name ?? '')
       setType(editing?.type ?? 'wish')
@@ -30,7 +32,9 @@ export default function WishlistForm({ open, onClose, editing }: Props) {
       setTargetDate(editing?.target_date ?? '')
       setMemo(editing?.memo ?? '')
     }
-  }, [open, editing, setError])
+    // Freeze the item and its revision until the user closes and reopens the editor.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, editing?.id, setError])
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
@@ -39,7 +43,7 @@ export default function WishlistForm({ open, onClose, editing }: Props) {
       setError('가격은 0 이상의 정수로 입력해주세요.')
       return
     }
-    const ok = await save(editing ? 'PATCH' : 'POST', editing?.id, {
+    const ok = await save(original ? 'PATCH' : 'POST', original, {
       type, name: name.trim(), price: Number(price.replace(/,/g, '')),
       priority, target_date: targetDate, memo: memo.trim(),
     })
@@ -51,7 +55,7 @@ export default function WishlistForm({ open, onClose, editing }: Props) {
 
   return (
     <SlideUpSheet open={open} onClose={() => { if (!saving) onClose() }} title={editing ? '항목 수정' : '항목 추가'}>
-      <form onSubmit={handleSubmit} className="space-y-4">
+      <form inert={saving} onSubmit={handleSubmit} className="space-y-4">
         <div>
           <label className={labelCls}>이름 *</label>
           <input className={inputCls} value={name} onChange={e => setName(e.target.value)} placeholder="예: 에어팟, 결혼 선물" required />

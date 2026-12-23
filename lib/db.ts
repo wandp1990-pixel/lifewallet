@@ -116,6 +116,7 @@ async function _doInit() {
       priority    INTEGER NOT NULL DEFAULT 2,
       target_date TEXT    NOT NULL DEFAULT '',
       is_done     INTEGER NOT NULL DEFAULT 0,
+      revision    INTEGER NOT NULL DEFAULT 0,
       memo        TEXT    NOT NULL DEFAULT '',
       created_at  TEXT    NOT NULL DEFAULT (datetime('now'))
     );
@@ -164,22 +165,6 @@ async function _doInit() {
       PRIMARY KEY (recurring_id, month)
     );
 
-    -- Old versions retained only the latest month and receipts for home-screen applications.
-    -- Only exact template/month keys are safe to recover. Never guess from amounts or dates.
-    INSERT OR IGNORE INTO recurring_applications (recurring_id, month)
-      SELECT id, last_applied_month FROM recurring_transactions WHERE last_applied_month <> '';
-    -- The stable request ID has the form recurring:<id>:YYYY-MM.
-    INSERT OR IGNORE INTO recurring_applications (recurring_id, month)
-      SELECT r.id, substr(l.request_id, -7)
-      FROM ledger_requests l JOIN recurring_transactions r
-        ON r.id = substr(l.request_id, 11, length(l.request_id) - 18)
-      WHERE l.request_id GLOB 'recurring:*:????-??'
-        AND CASE WHEN json_valid(l.response_json) THEN json_extract(l.response_json, '$.applied_month') END
-            = substr(l.request_id, -7);
-    UPDATE recurring_transactions AS r
-      SET last_applied_month = (SELECT MAX(month) FROM recurring_applications WHERE recurring_id=r.id)
-      WHERE EXISTS (SELECT 1 FROM recurring_applications WHERE recurring_id=r.id AND month>r.last_applied_month);
-
     CREATE TABLE IF NOT EXISTS ledger_audit (
       id TEXT PRIMARY KEY,
       request_id TEXT NOT NULL,
@@ -209,6 +194,51 @@ async function _doInit() {
     );
 
   `)
+
+  // Keep links after a transaction is deleted so an audit restore can reclaim the
+  // correct month. The old manual-entry receipts lack template IDs. Do not infer
+  // links from equal dates, amounts or descriptions.
+  const linked = await db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='recurring_entries'")
+  if (!linked.rows.length) {
+    await db.batch([
+      `CREATE TABLE IF NOT EXISTS recurring_entries (
+         transaction_id TEXT PRIMARY KEY NOT NULL,
+         recurring_id TEXT NOT NULL,
+         month TEXT NOT NULL
+       )`,
+      'CREATE INDEX IF NOT EXISTS idx_recurring_entries_month ON recurring_entries(recurring_id,month)',
+      `INSERT OR IGNORE INTO recurring_applications (recurring_id, month)
+       SELECT id, last_applied_month FROM recurring_transactions WHERE last_applied_month <> ''`,
+      // Former home-screen keys have the form recurring:<id>:YYYY-MM.
+      `INSERT OR IGNORE INTO recurring_entries (transaction_id, recurring_id, month)
+       SELECT json_extract(l.response_json, '$.transaction.id'), r.id, substr(l.request_id, -7)
+       FROM ledger_requests l JOIN recurring_transactions r
+         ON r.id = substr(l.request_id, 11, length(l.request_id) - 18)
+       WHERE l.request_id GLOB 'recurring:*:????-??'
+         AND CASE WHEN json_valid(l.response_json) THEN
+           json_extract(l.response_json, '$.applied_month') = substr(l.request_id, -7)
+           AND json_type(l.response_json, '$.transaction.id') = 'text'
+           AND json_extract(l.response_json, '$.transaction.id') <> ''
+         END`,
+      `DELETE FROM recurring_applications WHERE (recurring_id,month) IN
+       (SELECT recurring_id,month FROM recurring_entries)`,
+      `INSERT OR IGNORE INTO recurring_applications (recurring_id, month)
+       SELECT e.recurring_id,e.month FROM recurring_entries e JOIN transactions t ON t.id=e.transaction_id`,
+      `UPDATE recurring_transactions AS r
+       SET last_applied_month = COALESCE((SELECT MAX(month) FROM recurring_applications WHERE recurring_id=r.id), '')
+       WHERE r.id IN (SELECT recurring_id FROM recurring_entries)`,
+    ], 'write')
+  }
+
+  const wishlistColumns = await db.execute('PRAGMA table_info(wishlist)')
+  if (!wishlistColumns.rows.some(column => column.name === 'revision')) {
+    try {
+      await db.execute('ALTER TABLE wishlist ADD COLUMN revision INTEGER NOT NULL DEFAULT 0')
+    } catch (error) {
+      // Another instance may have completed the same upgrade.
+      if (!(await db.execute('PRAGMA table_info(wishlist)')).rows.some(column => column.name === 'revision')) throw error
+    }
+  }
 
   const categoryColumns = await db.execute('PRAGMA table_info(categories)')
   const columnNames = new Set(categoryColumns.rows.map(row => String((row as Record<string, unknown>).name ?? '')))

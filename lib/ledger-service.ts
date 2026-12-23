@@ -477,6 +477,36 @@ export async function saveTransaction(
     })),
   }
 }
+// The original fiscal month is independent of later edits to dates or account settings.
+// Keep the transaction link for audit recovery, but only live entries occupy a month.
+async function syncRecurringEntry(tx: LedgerTx, transactionId: string, restoring: boolean) {
+  const { rows } = await tx.execute({
+    sql: 'SELECT recurring_id,month FROM recurring_entries WHERE transaction_id=?',
+    args: [transactionId],
+  })
+  if (!rows.length) return false
+  const { recurring_id, month } = rows[0]
+  if (restoring) {
+    const claimed = await tx.execute({
+      sql: 'INSERT INTO recurring_applications (recurring_id,month) VALUES (?,?) ON CONFLICT DO NOTHING',
+      args: [recurring_id, month],
+    })
+    if (!claimed.rowsAffected)
+      fail('ALREADY_APPLIED', '해당 회계월의 반복 거래가 이미 적용되어 이 거래를 복구할 수 없습니다.')
+  } else {
+    await tx.execute({
+      sql: 'DELETE FROM recurring_applications WHERE recurring_id=? AND month=?',
+      args: [recurring_id, month],
+    })
+  }
+  await tx.execute({
+    sql: `UPDATE recurring_transactions SET last_applied_month=COALESCE(
+          (SELECT MAX(month) FROM recurring_applications WHERE recurring_id=?), '') WHERE id=?`,
+    args: [recurring_id, recurring_id],
+  })
+  return true
+}
+
 export async function deleteTransaction(tx: LedgerTx, requestId: string, old: Transaction) {
   if (old.type === 'asset' && old.content === '잔액 조정')
     fail(
@@ -489,9 +519,11 @@ export async function deleteTransaction(tx: LedgerTx, requestId: string, old: Tr
     sql: 'DELETE FROM ledger_balance_effects WHERE transaction_id=?',
     args: [old.id],
   })
+  const released = await syncRecurringEntry(tx, old.id, false)
   await audit(tx, requestId, 'delete', 'transaction', old.id, old, null)
   return {
     deleted: true,
+    ...(released && { recurring_released: true }),
     transaction: old,
     balances: await affectedBalances(tx, [old]),
     recovery: 'ledger_audit.before_json',
@@ -511,6 +543,7 @@ export async function restoreTransaction(tx: LedgerTx, requestId: string, auditI
       .length
   )
     fail('INVALID_TARGET', '이미 존재하는 거래는 복구할 수 없습니다.')
+  await syncRecurringEntry(tx, old.id, true)
   const included: string[] = [],
     excluded: string[] = []
   for (const [id, applied] of Object.entries(old.balance_effects ?? {})) {

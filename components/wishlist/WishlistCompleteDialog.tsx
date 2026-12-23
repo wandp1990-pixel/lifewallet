@@ -17,11 +17,11 @@ export default function WishlistCompleteDialog({ item, onConfirmDone, onCancel }
 
   function handleCreateExpense() {
     onCancel()
-    router.push(`/transaction/new?wishlist_id=${encodeURIComponent(item.id)}`)
+    router.push(`/transaction/new?wishlist_id=${encodeURIComponent(item.id)}&wishlist_revision=${item.revision}`)
   }
 
   async function handleDoneOnly() {
-    if (await save('PATCH', item.id, { is_done: true })) onConfirmDone()
+    if (await save('PATCH', item, { is_done: true })) onConfirmDone()
   }
 
   return (

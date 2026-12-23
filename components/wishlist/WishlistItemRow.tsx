@@ -18,20 +18,28 @@ interface Props {
 export default function WishlistItemRow({ item, onEdit }: Props) {
   const { save, saving, error, setError } = useWishlistMutation()
   const [menuOpen, setMenuOpen] = useState(false)
-  const [confirming, setConfirming] = useState(false)
-  const [completeDialog, setCompleteDialog] = useState(false)
+  const [dialog, setDialog] = useState<{ action: 'complete' | 'undo' | 'delete'; item: WishlistItem } | null>(null)
 
-  function handleToggle() {
-    if (item.is_done) void save('PATCH', item.id, { is_done: false })
-    else setCompleteDialog(true)
+  function openDialog(action: 'complete' | 'undo' | 'delete') {
+    setMenuOpen(false)
+    setError('')
+    setDialog({ action, item })
+  }
+
+  async function confirmAction() {
+    if (!dialog || saving) return
+    const ok = dialog.action === 'undo'
+      ? await save('PATCH', dialog.item, { is_done: false })
+      : await save('DELETE', dialog.item)
+    if (ok) setDialog(null)
   }
 
   return (
     <>
-      <div className={`flex items-center gap-3 p-4 bg-[var(--color-surface)] border border-[var(--color-border)] rounded-2xl ${item.is_done ? 'opacity-60' : ''}`}>
+      <div inert={!!dialog} className={`flex items-center gap-3 p-4 bg-[var(--color-surface)] border border-[var(--color-border)] rounded-2xl ${item.is_done ? 'opacity-60' : ''}`}>
         {/* 완료 토글 */}
         <button
-          onClick={handleToggle}
+          onClick={() => openDialog(item.is_done ? 'undo' : 'complete')}
           disabled={saving}
           aria-label={`${item.name} ${item.is_done ? '완료 취소' : '완료'}`}
           className={`w-6 h-6 rounded-full border-2 flex items-center justify-center flex-shrink-0 transition-colors ${item.is_done ? 'bg-[var(--color-primary)] border-[var(--color-primary)]' : 'border-[var(--color-border-strong)]'}`}
@@ -81,7 +89,7 @@ export default function WishlistItemRow({ item, onEdit }: Props) {
                 </button>
                 <button
                   className="flex items-center gap-2 w-full px-4 py-3 text-[14px] text-[var(--color-expense)] hover:bg-[var(--color-surface-sub)]"
-                  onClick={() => { setError(''); setMenuOpen(false); setConfirming(true) }}
+                  onClick={() => openDialog('delete')}
                 >
                   <Trash2 size={14} /> 삭제
                 </button>
@@ -91,34 +99,37 @@ export default function WishlistItemRow({ item, onEdit }: Props) {
         </div>
       </div>
 
-      {error && !confirming && <p role="alert" className="text-sm text-[var(--color-expense)]">{error}</p>}
-      {confirming && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
+      {dialog && dialog.action !== 'complete' && (
+        <div role="alertdialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
           <div className="bg-[var(--color-surface)] rounded-2xl p-6 mx-4 max-w-sm w-full shadow-[0px_8px_24px_rgba(0,0,0,0.16)]">
-            <p className="text-[16px] font-semibold text-[var(--color-text)] mb-2">항목을 삭제할까요?</p>
-            <p className="text-sm text-[var(--color-text-sub)] mb-6">"{item.name}"이(가) 삭제됩니다.</p>
+            <p className="text-[16px] font-semibold text-[var(--color-text)] mb-2">
+              {dialog.action === 'undo' ? '완료를 취소할까요?' : '항목을 삭제할까요?'}
+            </p>
+            <p className="text-sm text-[var(--color-text-sub)] mb-6">
+              ‘{dialog.item.name}’{dialog.action === 'undo' ? ' 항목을 미완료로 돌립니다.' : ' 항목을 삭제합니다.'} 이미 기록한 지출과 자산 잔액은 그대로 유지됩니다.
+            </p>
             {error && <p role="alert" className="mb-2 text-sm text-[var(--color-expense)]">{error}</p>}
             <div className="flex gap-3">
               <button
                 className="flex-1 h-12 rounded-xl border border-[var(--color-border)] text-[var(--color-text)] text-[15px] font-medium"
                 disabled={saving}
-                onClick={() => { setError(''); setConfirming(false) }}
+                onClick={() => setDialog(null)}
               >취소</button>
               <button
                 className="flex-1 h-12 rounded-xl bg-[var(--color-expense)] text-white text-[15px] font-semibold"
                 disabled={saving}
-                onClick={() => save('DELETE', item.id)}
-              >삭제</button>
+                onClick={confirmAction}
+              >{dialog.action === 'undo' ? '완료 취소' : '삭제'}</button>
             </div>
           </div>
         </div>
       )}
 
-      {completeDialog && (
+      {dialog?.action === 'complete' && (
         <WishlistCompleteDialog
-          item={item}
-          onConfirmDone={() => setCompleteDialog(false)}
-          onCancel={() => setCompleteDialog(false)}
+          item={dialog.item}
+          onConfirmDone={() => setDialog(null)}
+          onCancel={() => setDialog(null)}
         />
       )}
     </>

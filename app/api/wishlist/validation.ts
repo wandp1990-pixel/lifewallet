@@ -1,11 +1,27 @@
+import db from '@/lib/db'
 import { fail, money, validDate } from '@/lib/ledger-errors'
 import type { WishlistItem } from '@/lib/types'
 
-type WishlistFields = Omit<WishlistItem, 'id' | 'created_at'>
+type WishlistFields = Omit<WishlistItem, 'id' | 'created_at' | 'revision'>
 
-export function wishlistFields(body: unknown): Partial<WishlistFields> {
-  if (!body || typeof body !== 'object' || Array.isArray(body)) fail('INVALID_INPUT', '위시리스트 항목을 확인해주세요.')
-  const input = body as Record<string, unknown>
+export async function findWishlistItem(id: string) {
+  const { rows } = await db.execute({ sql: 'SELECT * FROM wishlist WHERE id=?', args: [id] })
+  if (!rows[0]) fail('NOT_FOUND', '해당 항목을 찾을 수 없습니다.')
+  return { ...rows[0], is_done: Boolean(rows[0].is_done) }
+}
+
+export async function readWishlistInput(req: Request): Promise<Record<string, unknown>> {
+  const raw = await req.text()
+  if (req.method === 'DELETE' && !raw) return {}
+  let input
+  try { input = JSON.parse(raw) } catch { fail('INVALID_INPUT', '위시리스트 항목을 확인해주세요.') }
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    fail('INVALID_INPUT', '위시리스트 항목을 확인해주세요.')
+  }
+  return input
+}
+
+export function wishlistFields(input: Record<string, unknown>): Partial<WishlistFields> {
   const fields: Partial<WishlistFields> = {}
   if ('name' in input) {
     if (typeof input.name !== 'string' || !input.name.trim()) fail('INVALID_INPUT', '항목 이름을 입력해주세요.')
