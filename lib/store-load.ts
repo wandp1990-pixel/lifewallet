@@ -74,6 +74,7 @@ export function createStoreLoader(
   return {
     refresh: () => load(failed.size ? [...failed] : undefined),
     refreshAssets: () => load(['assets']),
+    refreshSavingsGoals: () => load(['savingsGoals']),
     changed: (keys: StoreKey[]) => {
       const stale = keys.filter(key => active.has(key))
       if (stale.length) void load(stale)
