@@ -116,6 +116,7 @@ export interface AiReport {
 
 export interface RecurringTransaction {
   id: string
+  revision: number
   type: TransactionType
   amount: number
   category_id: string

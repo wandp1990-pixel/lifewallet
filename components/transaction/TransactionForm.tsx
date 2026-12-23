@@ -13,6 +13,7 @@ import { useStore } from '@/lib/store'
 import CatIcon from '@/components/ui/CatIcon'
 import ConfirmDialog from '@/components/ui/ConfirmDialog'
 import { todayStr } from '@/lib/utils'
+import { getMonthStartDay } from '@/lib/monthStart'
 import type { Transaction, WishlistItem } from '@/lib/types'
 
 type TxType = 'expense' | 'income' | 'transfer' | 'loan_repayment'
@@ -162,14 +163,15 @@ export default function TransactionForm({ mode, initial, transactionId, wishlist
     setSaving(true)
     setError('')
 
-    const payload = {
-      ...fields, date: form.date, content: form.content, note: form.note,
-      wishlist_id: purchase?.id,
-      wishlist_revision: purchase?.revision,
-      previous: mode === 'edit' ? initial : undefined,
-    }
-
     try {
+      const payload = {
+        ...fields, date: form.date, content: form.content, note: form.note,
+        wishlist_id: purchase?.id,
+        wishlist_revision: purchase?.revision,
+        previous: mode === 'edit' ? initial : undefined,
+        month_start_day: mode === 'edit' && form.date !== initial.date ? getMonthStartDay() : undefined,
+      }
+
       const res = mode === 'edit' && transactionId
         ? await ledgerRequest(`/api/transactions/${transactionId}`, {
             method: 'PATCH',
@@ -184,12 +186,13 @@ export default function TransactionForm({ mode, initial, transactionId, wishlist
 
       if (!res.ok) {
         const data = await res.json()
+        if (data?.error_detail?.code === 'ALREADY_APPLIED') transactionsChanged({ recurring: true })
         if (purchase && (data?.error_detail?.code === 'CONFLICT' || res.status === 404)) void refreshWishlist()
         setError(data.error ?? '저장 중 오류가 발생했습니다')
         return
       }
 
-      transactionsChanged()
+      transactionsChanged({ recurring: res.headers.get('X-Recurring-Moved') === '1' })
       if (purchase) await refreshWishlist()
       if (continueAfter) {
         setForm(f => ({ ...f, amount: '', content: '', note: '', fee: '' }))

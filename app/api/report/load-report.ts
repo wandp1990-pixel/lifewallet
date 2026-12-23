@@ -12,6 +12,7 @@ function previousMonth(year: number, month: number) {
 function rowToRecurring(row: Record<string, unknown>): RecurringTransaction {
   return {
     id: row.id as string,
+    revision: Number(row.revision),
     type: row.type as RecurringTransaction['type'],
     amount: Number(row.amount ?? 0),
     category_id: row.category_id as string,

@@ -50,7 +50,8 @@ async function main() {
     })
     assert.deepEqual((await db.execute('SELECT * FROM transactions ORDER BY id')).rows, beforeTx.map(unlink))
     assert.deepEqual((await db.execute('SELECT * FROM recurring_transactions ORDER BY id')).rows,
-      beforeRecurring.map(r => ({ ...unlink(r), enabled: [r.asset_id, r.from_asset_id, r.to_asset_id].includes('target') ? 0 : r.enabled })))
+      beforeRecurring.map(r => [r.asset_id, r.from_asset_id, r.to_asset_id].includes('target')
+        ? { ...unlink(r), enabled: 0, revision: Number(r.revision) + 1 } : r))
     assert.equal((await db.execute("SELECT balance FROM assets WHERE id='other'")).rows[0].balance, 1000)
     assert.equal((await db.execute("SELECT default_asset_id FROM categories WHERE id='cat'")).rows[0].default_asset_id, '')
     const goal = (await db.execute("SELECT asset_id,current_amount FROM savings_goals WHERE id='goal'")).rows[0]
@@ -62,9 +63,10 @@ async function main() {
     await db.execute("CREATE TRIGGER reject_delete BEFORE DELETE ON assets WHEN OLD.id='rollback' BEGIN SELECT RAISE(ABORT,'test failure'); END")
     assert.equal((await remove('rollback')).status, 500)
     assert.equal((await db.execute("SELECT asset_id FROM transactions WHERE id='rollback-tx'")).rows[0].asset_id, 'rollback')
-    const recurring = (await db.execute("SELECT asset_id,enabled FROM recurring_transactions WHERE id='rollback-tx'")).rows[0]
+    const recurring = (await db.execute("SELECT asset_id,enabled,revision FROM recurring_transactions WHERE id='rollback-tx'")).rows[0]
     assert.equal(recurring.asset_id, 'rollback')
     assert.equal(recurring.enabled, 1)
+    assert.equal(recurring.revision, 0)
     assert.equal((await db.execute("SELECT COUNT(*) AS count FROM assets WHERE id='rollback'")).rows[0].count, 1)
     console.log('자산 삭제 검증 통과: 실제 삭제, 집계 제외 구분, 거래 보존, 연결 해제, 반복 거래 중지, 404, 원자적 롤백')
   } finally {

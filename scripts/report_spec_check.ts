@@ -247,7 +247,7 @@ console.log('§10 mainItems 금액 상위 3')
 console.log('저축 목표 회계월과 다음 달 지출 전망')
 {
   const goal = { id: 'g', name: 'g', target_amount: 1000, current_amount: 100, target_date: '2026-01-24', asset_id: '', memo: '', created_at: '' }
-  const recurring = { ...tx({ type: 'loan_repayment', to_asset_id: 'loan', amount: 100 }), day_of_month: 1, enabled: true, last_applied_month: '' }
+  const recurring = { ...tx({ type: 'loan_repayment', to_asset_id: 'loan', amount: 100 }), revision: 0, day_of_month: 1, enabled: true, last_applied_month: '' }
   const input = baseInput({
     year: 2025, month: 12, monthStartDay: 25,
     assets: [asset({ id: 'sav', group_type: 'savings', savings_tracking: true }), asset({ id: 'loan', group_type: 'loan', balance: 0, monthly_payment: 100 })],
@@ -274,7 +274,7 @@ console.log('저축 목표 회계월과 다음 달 지출 전망')
 console.log('예산과 반복 거래 중복 및 누락 방지')
 {
   const recurring = (p: Partial<Transaction>) => ({
-    ...tx(p), day_of_month: 3, enabled: true, last_applied_month: '',
+    ...tx(p), revision: 0, day_of_month: 3, enabled: true, last_applied_month: '',
   })
   const r = buildMonthlyReport(baseInput({
     categories: [cat('food', 'expense'), cat('gift', 'expense', true), { ...cat('old', 'expense'), visible: false }],

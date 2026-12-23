@@ -46,7 +46,9 @@ async function handlePATCH(req: NextRequest, { params }: Context) {
   const key = requestKey(req)
   const result = await ledgerWrite('app.update_transaction', key, { id, body }, async tx =>
     saveTransaction(tx, key, changes, await checkedTransaction(tx, id, previous)))
-  return NextResponse.json(result.transaction)
+  const response = NextResponse.json(result.transaction)
+  if (result.recurring_moved) response.headers.set('X-Recurring-Moved', '1')
+  return response
 }
 
 async function handleDELETE(req: NextRequest, { params }: Context) {

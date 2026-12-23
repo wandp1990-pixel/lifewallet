@@ -38,8 +38,11 @@ async function main() {
     }
     const rows = (await db.execute('SELECT day_of_month FROM recurring_transactions')).rows
     assert.deepEqual(rows.map(r => r.day_of_month), [1])
-    assert.equal((await patchDay(31)).status, 200)
-    const applyMonth = (start: number) => apply(request({ month: '2024-02', month_start_day: start }), context)
+    const edited = await patchDay(31)
+    assert.equal(edited.status, 200)
+    const { revision } = await edited.json()
+    assert.equal(revision, 1)
+    const applyMonth = (start: number) => apply(request({ month: '2024-02', month_start_day: start, revision }), context)
     assert.equal((await applyMonth(29)).status, 400)
     assert.equal((await db.execute('SELECT id FROM transactions')).rows.length, 0)
     assert.equal((await applyMonth(28)).status, 201)
@@ -49,7 +52,7 @@ async function main() {
     assert.deepEqual(applied.map(r => r.date), ['2024-02-29'])
 
     const createFromTemplate = (templateId: string) => {
-      const req = request({ ...expense, date: '2025-01-02', amount: 150, recurring_id: templateId, month_start_day: 25 })
+      const req = request({ ...expense, date: '2025-01-02', amount: 150, recurring_id: templateId, recurring_revision: revision, month_start_day: 25 })
       req.headers.set('idempotency-key', 'template-test-' + templateId)
       return createTransaction(req)
     }
@@ -68,12 +71,12 @@ async function main() {
     assert.equal((await db.execute('SELECT id FROM transactions')).rows.length, 2)
 
     const manual = (date: string, key: string, amount = 100) => {
-      const req = request({ ...expense, date, amount, recurring_id: id, month_start_day: 25 })
+      const req = request({ ...expense, date, amount, recurring_id: id, recurring_revision: revision, month_start_day: 25 })
       req.headers.set('idempotency-key', key)
       return createTransaction(req)
     }
     const home = (month: string, key?: string) => {
-      const req = request({ month, month_start_day: 25 })
+      const req = request({ month, month_start_day: 25, revision })
       if (key) req.headers.set('idempotency-key', key)
       return apply(req, context)
     }
@@ -101,7 +104,7 @@ async function main() {
     assert.ok(isRecurringApplied(template, recurringMonth('2025-01-24', 25)))
     assert.ok(isRecurringApplied(template, recurringMonth('2024-11-03', 25)))
     assert.equal(isRecurringApplied(template, recurringMonth('2025-01-25', 25)), false)
-    assert.equal((await PATCH(request({ last_applied_month: '2024-10' }, 'PATCH'), context)).status, 400)
+    assert.equal((await PATCH(request({ last_applied_month: '2024-10', revision }, 'PATCH'), context)).status, 400)
 
     // Failure after claiming a month must not prevent a corrected entry.
     assert.equal((await manual('2025-01-25', 'invalid', 0)).status, 400)
@@ -120,7 +123,7 @@ async function main() {
     assert.equal(await balance(), 450)
     await duplicate(await manual('2024-12-24', 'past-after-home'))
     assert.equal((await DELETE(new NextRequest('http://localhost/api/recurring', {
-      method: 'DELETE', headers: request({}).headers,
+      method: 'DELETE', headers: request({}).headers, body: JSON.stringify({ revision }),
     }), context)).status, 200)
     assert.equal((await db.execute('SELECT * FROM recurring_applications')).rows.length, 0)
     assert.equal((await db.execute('SELECT id FROM transactions')).rows.length, 5)

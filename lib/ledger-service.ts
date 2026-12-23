@@ -12,6 +12,7 @@ import {
 import type { Asset, Category, Transaction } from './types'
 import { ASSET_GROUP_ORDER } from './assetGroups'
 import { fail, ledgerDate, money, koreaToday } from './ledger-errors'
+import { recurringMonth, requireMonthStartDay } from './recurring'
 
 type Data = Record<string, unknown>
 type Row = Record<string, any>
@@ -341,7 +342,12 @@ export async function saveTransaction(
       'UNSUPPORTED_OPERATION',
       '기존 잔액조정 거래는 일반 거래로 수정할 수 없습니다. 기준일을 명시해 잔액을 다시 설정하세요.',
     )
-  const { balance_included_asset_ids = [], balance_excluded_asset_ids = [], ...fields } = data
+  const { balance_included_asset_ids = [], balance_excluded_asset_ids = [], month_start_day, ...fields } = data
+  if (month_start_day !== undefined) {
+    if (!old || fields.date === undefined)
+      fail('INVALID_INPUT', '회계월 시작일은 거래 날짜를 수정할 때만 지정할 수 있습니다.')
+    requireMonthStartDay(month_start_day)
+  }
   if (!Array.isArray(balance_included_asset_ids) || !Array.isArray(balance_excluded_asset_ids))
     fail('INVALID_INPUT', '잔액 포함 여부는 자산 ID 배열로 입력하세요.')
   const next = transactionInput(
@@ -416,6 +422,9 @@ export async function saveTransaction(
       { assets: pending },
     )
   next.balance_effects = effects
+  const moved = old && old.date !== next.date && await syncRecurringEntry(tx, old.id, {
+    date: next.date, startDay: month_start_day,
+  })
   const beforeBalances = await affectedBalances(tx, old ? [old, next] : [next])
   if (old) await applyBalance(tx, old, -1, true)
   await validateTransaction(tx, next, old)
@@ -467,6 +476,7 @@ export async function saveTransaction(
   )
   return {
     transaction: next,
+    ...(moved && { recurring_moved: true }),
     balances,
     balance_effects: balances.map((asset) => ({
       asset_id: asset.id,
@@ -477,23 +487,44 @@ export async function saveTransaction(
     })),
   }
 }
-// The original fiscal month is independent of later edits to dates or account settings.
-// Keep the transaction link for audit recovery, but only live entries occupy a month.
-async function syncRecurringEntry(tx: LedgerTx, transactionId: string, restoring: boolean) {
+// Keep the transaction link for recovery. Moving a live entry claims its new
+// month and releases its previous month in the same write as the balance changes.
+async function syncRecurringEntry(
+  tx: LedgerTx, transactionId: string,
+  action: 'delete' | 'restore' | { date: string; startDay?: number },
+) {
   const { rows } = await tx.execute({
-    sql: 'SELECT recurring_id,month FROM recurring_entries WHERE transaction_id=?',
+    sql: 'SELECT recurring_id,month,month_start_day FROM recurring_entries WHERE transaction_id=?',
     args: [transactionId],
   })
   if (!rows.length) return false
-  const { recurring_id, month } = rows[0]
-  if (restoring) {
+  const { recurring_id, month, month_start_day } = rows[0]
+  let target = month
+  if (typeof action === 'object') {
+    const day = action.startDay ?? month_start_day
+    if (day == null)
+      fail('MISSING_INFORMATION', '이 반복 거래의 회계월 시작일을 확인해주세요.', { fields: ['month_start_day'] })
+    requireMonthStartDay(day)
+    target = recurringMonth(action.date, day)
+    if (target !== month || day !== month_start_day) {
+      await tx.execute({
+        sql: 'UPDATE recurring_entries SET month=?,month_start_day=? WHERE transaction_id=?',
+        args: [target, day, transactionId],
+      })
+    }
+    if (target === month) return false
+  }
+  if (action !== 'delete') {
     const claimed = await tx.execute({
       sql: 'INSERT INTO recurring_applications (recurring_id,month) VALUES (?,?) ON CONFLICT DO NOTHING',
-      args: [recurring_id, month],
+      args: [recurring_id, target],
     })
     if (!claimed.rowsAffected)
-      fail('ALREADY_APPLIED', '해당 회계월의 반복 거래가 이미 적용되어 이 거래를 복구할 수 없습니다.')
-  } else {
+      fail('ALREADY_APPLIED', action === 'restore'
+        ? '해당 회계월의 반복 거래가 이미 적용되어 이 거래를 복구할 수 없습니다.'
+        : `${target} 회계월에 같은 반복 거래가 이미 있습니다. 다른 날짜를 선택해주세요.`)
+  }
+  if (action !== 'restore') {
     await tx.execute({
       sql: 'DELETE FROM recurring_applications WHERE recurring_id=? AND month=?',
       args: [recurring_id, month],
@@ -519,7 +550,7 @@ export async function deleteTransaction(tx: LedgerTx, requestId: string, old: Tr
     sql: 'DELETE FROM ledger_balance_effects WHERE transaction_id=?',
     args: [old.id],
   })
-  const released = await syncRecurringEntry(tx, old.id, false)
+  const released = await syncRecurringEntry(tx, old.id, 'delete')
   await audit(tx, requestId, 'delete', 'transaction', old.id, old, null)
   return {
     deleted: true,
@@ -543,7 +574,16 @@ export async function restoreTransaction(tx: LedgerTx, requestId: string, auditI
       .length
   )
     fail('INVALID_TARGET', '이미 존재하는 거래는 복구할 수 없습니다.')
-  await syncRecurringEntry(tx, old.id, true)
+  // The linked month belongs to the last deletion. A prior snapshot can
+  // predate a restore, a move to another month and a second deletion.
+  const superseded = await tx.execute({
+    sql: `SELECT 1 FROM ledger_audit a JOIN recurring_entries e ON e.transaction_id=a.entity_id
+          WHERE a.entity='transaction' AND a.entity_id=? AND a.action='delete' AND a.rowid>? LIMIT 1`,
+    args: [old.id, row.audit_sequence],
+  })
+  if (superseded.rows.length)
+    fail('CONFLICT', '이후에 다시 삭제된 반복 거래입니다. 가장 최근 삭제 이력을 확인해주세요.')
+  await syncRecurringEntry(tx, old.id, 'restore')
   const included: string[] = [],
     excluded: string[] = []
   for (const [id, applied] of Object.entries(old.balance_effects ?? {})) {
@@ -901,7 +941,7 @@ export async function deleteAsset(tx: LedgerTx, requestId: string, id: string) {
         'UPDATE ' +
         table +
         " SET asset_id=CASE WHEN asset_id=? THEN '' ELSE asset_id END,from_asset_id=CASE WHEN from_asset_id=? THEN '' ELSE from_asset_id END,to_asset_id=CASE WHEN to_asset_id=? THEN '' ELSE to_asset_id END" +
-        (table === 'recurring_transactions' ? ',enabled=0' : '') +
+        (table === 'recurring_transactions' ? ',enabled=0,revision=revision+1' : '') +
         ' WHERE ' +
         linked,
       args: [id, id, id, id, id, id],
@@ -941,7 +981,7 @@ export async function deleteCategory(tx: LedgerTx, requestId: string, id: string
     args: [id],
   })
   await tx.execute({
-    sql: "UPDATE recurring_transactions SET category_id='' WHERE category_id=?",
+    sql: "UPDATE recurring_transactions SET category_id='',revision=revision+1 WHERE category_id=?",
     args: [id],
   })
   await tx.execute({ sql: 'DELETE FROM categories WHERE id=?', args: [id] })

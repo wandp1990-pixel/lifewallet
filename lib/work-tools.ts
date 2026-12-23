@@ -76,6 +76,10 @@ const balanceConfirmation = {
 }
 const transactionProps = {
   date,
+  month_start_day: {
+    type: 'integer', minimum: 1, maximum: 28,
+    description: '반복 거래 날짜 수정 시 회계월 시작일. 생략하면 저장된 시작일을 사용합니다. 기록이 없으면 사용자에게 확인하세요.',
+  } as Schema,
   type: { type: 'string', enum: ['income', 'expense', 'transfer', 'loan_repayment'] } as Schema,
   amount: positive,
   asset_id: string,
