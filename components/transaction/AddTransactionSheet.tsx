@@ -101,7 +101,8 @@ export default function AddTransactionSheet({ open, onClose, recurringList, mont
     onClose()
   })
   const busy = saving || dialogProps.open
-  const [selectedRecurringId, setSelectedRecurringId] = useState('')
+  // Keep the version that supplied the form values across background list refreshes.
+  const [selectedRecurring, setSelectedRecurring] = useState<RecurringTransaction | null>(null)
 
   const calculation = evaluateAmount(digits, acc, op)
   const { amount } = calculation
@@ -119,10 +120,15 @@ export default function AddTransactionSheet({ open, onClose, recurringList, mont
   const showFromTo = type === 'transfer' || type === 'loan_repayment'
 
   const month = open && date ? recurringMonth(date, monthStartDay) : ''
-  const alreadyApplied = selectedRecurringId && recurringList.some(r =>
-    r.id === selectedRecurringId && isRecurringApplied(r, month))
+  const currentTemplate = selectedRecurring && recurringList.find(r => r.id === selectedRecurring.id)
+  const templateChanged = selectedRecurring &&
+    (!currentTemplate?.enabled || currentTemplate.revision !== selectedRecurring.revision)
+  const alreadyApplied = currentTemplate && isRecurringApplied(currentTemplate, month)
   const fee = showFromTo ? parseWonInput(feeStr) : 0
   const inputError = calculation.error || (
+    templateChanged ? (currentTemplate?.enabled
+      ? '반복 거래가 변경됐습니다. 최신 내용을 확인한 뒤 항목을 다시 선택해주세요.'
+      : '선택한 반복 거래를 사용할 수 없습니다. 목록을 확인해주세요.') :
     alreadyApplied ? '해당 회계월에는 이미 적용됐습니다. 거래 날짜를 확인해주세요.' :
     fee === null ? '수수료와 이자는 0 이상 100조 원 이하의 정수로 입력해주세요.' :
     type === 'loan_repayment' && amount > 0 && fee > amount ? '이자는 상환 금액을 초과할 수 없습니다.' :
@@ -138,7 +144,7 @@ export default function AddTransactionSheet({ open, onClose, recurringList, mont
     to_asset_id: toAssetId,
     fee: fee ?? 0,
   })
-  const isValid = !alreadyApplied && !!date && calculation.canSave && fee !== null &&
+  const isValid = !templateChanged && !alreadyApplied && !!date && calculation.canSave && fee !== null &&
     validateFormTransaction(fields, date, assets, categories, mode === 'edit' ? initial : undefined) === null
 
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -157,7 +163,6 @@ export default function AddTransactionSheet({ open, onClose, recurringList, mont
       setDate(initial.date ?? todayStr())
       setContent(initial.content ?? '')
       setNote(initial.note ?? '')
-      setSelectedRecurringId('')
     } else {
       setType('expense')
       setDigits('')
@@ -169,8 +174,8 @@ export default function AddTransactionSheet({ open, onClose, recurringList, mont
       setContent('')
       setNote('')
       setDate(defaultDate ?? todayStr())
-      setSelectedRecurringId('')
     }
+    setSelectedRecurring(null)
     setAcc(null)
     setOp(null)
     setPanel('amount')
@@ -195,7 +200,8 @@ export default function AddTransactionSheet({ open, onClose, recurringList, mont
 
   function handleType(t: TxType) {
     if (t === type) return
-    setSelectedRecurringId('')
+    setSelectedRecurring(null)
+    setSaveError('')
     setFeeStr('')
     setType(t)
     setCatId('')
@@ -211,7 +217,7 @@ export default function AddTransactionSheet({ open, onClose, recurringList, mont
   function applyRecurringTemplate(r: RecurringTransaction) {
     if (!isSheetTxType(r.type)) return
     setSaveError('')
-    setSelectedRecurringId(r.id)
+    setSelectedRecurring(r)
     setType(r.type)
     resetCalc(r.amount > 0 ? String(r.amount) : '')
     setCatId(r.category_id ?? '')
@@ -257,10 +263,12 @@ export default function AddTransactionSheet({ open, onClose, recurringList, mont
     setSaving(true)
     setSaveError('')
 
-    const fromTemplate = mode === 'new' && selectedRecurringId
+    const fromTemplate = mode === 'new' && selectedRecurring
     const payload = {
       ...(mode === 'edit' ? { previous: initial } : {}),
-      ...(fromTemplate ? { recurring_id: selectedRecurringId, month_start_day: monthStartDay } : {}),
+      ...(fromTemplate && {
+        recurring_id: fromTemplate.id, recurring_revision: fromTemplate.revision, month_start_day: monthStartDay,
+      }),
       ...fields,
       date,
       content,
@@ -283,14 +291,15 @@ export default function AddTransactionSheet({ open, onClose, recurringList, mont
           setFeeStr('')
           setContent('')
           setNote('')
-          setSelectedRecurringId('')
+          setSelectedRecurring(null)
           setPanel('amount')
         } else {
           onClose()
         }
       } else {
         const result = await res.json()
-        if (result.error_detail?.code === 'ALREADY_APPLIED') transactionsChanged({ recurring: true })
+        if (fromTemplate && ['ALREADY_APPLIED', 'CONFLICT', 'INVALID_TARGET'].includes(result.error_detail?.code))
+          transactionsChanged({ recurring: true })
         setSaveError(result.error || '거래를 저장하지 못했습니다.')
       }
     } catch {
@@ -414,12 +423,12 @@ export default function AddTransactionSheet({ open, onClose, recurringList, mont
               <div className="flex gap-2 overflow-x-auto pb-1">
                 {recurringOptions.map(r => (
                   <button
-                    key={r.id}
+                    key={`${r.id}:${r.revision}`}
                     type="button"
                     disabled={isRecurringApplied(r, month)}
                     onClick={() => applyRecurringTemplate(r)}
                     className={`min-w-[148px] rounded-xl border px-3 py-2 text-left transition-colors disabled:opacity-60 ${
-                      selectedRecurringId === r.id
+                      selectedRecurring?.id === r.id && !templateChanged
                         ? 'border-[var(--color-primary)] bg-[var(--color-primary-subtle)]'
                         : 'border-[var(--color-border)] bg-[var(--color-surface-sub)]'
                     }`}

@@ -6,7 +6,7 @@ import { ledgerWrite, saveTransaction, withBalanceEffects } from '@/lib/ledger-s
 import { fail, ledgerDate } from '@/lib/ledger-errors'
 import { recurringMonth } from '@/lib/recurring'
 import { checkRecurringReplay, saveRecurringEntry } from '../recurring/application'
-import { requireMonthStartDay } from '../recurring/validation'
+import { requireMonthStartDay, templateRevision } from '../recurring/validation'
 
 export const dynamic = 'force-dynamic'
 
@@ -56,11 +56,11 @@ async function handlePOST(req: NextRequest) {
     if (body.recurring_id === undefined) return saveTransaction(tx, requestKeyValue, body)
 
     // A template can be edited before saving. Mark the month of the actual entry atomically.
-    const { recurring_id, month_start_day, ...fields } = body
+    const { recurring_id, recurring_revision, month_start_day, ...fields } = body
     requireMonthStartDay(month_start_day)
     if (typeof recurring_id !== 'string' || !recurring_id) fail('INVALID_TARGET', '반복 거래를 선택해주세요.')
     const month = recurringMonth(ledgerDate(fields.date, 'date'), month_start_day)
-    return saveRecurringEntry(tx, requestKeyValue, recurring_id, month, fields)
+    return saveRecurringEntry(tx, requestKeyValue, recurring_id, templateRevision(recurring_revision), month, fields)
   })
   if (body.recurring_id !== undefined) await checkRecurringReplay(result)
   return NextResponse.json(result.transaction, { status: 201 })

@@ -123,6 +123,7 @@ async function _doInit() {
 
     CREATE TABLE IF NOT EXISTS recurring_transactions (
       id                 TEXT    PRIMARY KEY,
+      revision           INTEGER NOT NULL DEFAULT 0,
       type               TEXT    NOT NULL,
       amount             INTEGER NOT NULL DEFAULT 0,
       category_id        TEXT    NOT NULL DEFAULT '',
@@ -230,13 +231,14 @@ async function _doInit() {
     ], 'write')
   }
 
-  const wishlistColumns = await db.execute('PRAGMA table_info(wishlist)')
-  if (!wishlistColumns.rows.some(column => column.name === 'revision')) {
+  for (const table of ['wishlist', 'recurring_transactions']) {
+    const columns = () => db.execute(`PRAGMA table_info(${table})`)
+    if ((await columns()).rows.some(column => column.name === 'revision')) continue
     try {
-      await db.execute('ALTER TABLE wishlist ADD COLUMN revision INTEGER NOT NULL DEFAULT 0')
+      await db.execute(`ALTER TABLE ${table} ADD COLUMN revision INTEGER NOT NULL DEFAULT 0`)
     } catch (error) {
       // Another instance may have completed the same upgrade.
-      if (!(await db.execute('PRAGMA table_info(wishlist)')).rows.some(column => column.name === 'revision')) throw error
+      if (!(await columns()).rows.some(column => column.name === 'revision')) throw error
     }
   }
 
@@ -283,7 +285,7 @@ async function _doInit() {
   if (Number((sysResult.rows[0] as Record<string, unknown>).cnt) > 0) {
     await db.execute("DELETE FROM categories WHERE is_system = 1")
     await db.execute("UPDATE transactions SET category_id = '' WHERE category_id != '' AND category_id NOT IN (SELECT id FROM categories)")
-    await db.execute("UPDATE recurring_transactions SET category_id = '' WHERE category_id != '' AND category_id NOT IN (SELECT id FROM categories)")
+    await db.execute("UPDATE recurring_transactions SET category_id = '', revision=revision+1 WHERE category_id != '' AND category_id NOT IN (SELECT id FROM categories)")
   }
 
   await db.execute({

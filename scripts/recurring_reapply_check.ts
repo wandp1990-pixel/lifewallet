@@ -93,6 +93,7 @@ async function main() {
       for (const [id, expected] of [[a, months], [b, [jan]]] as const) {
         const item = list.find(r => r.id === id)
         assert.ok(item)
+        assert.equal(item.revision, 0)
         assert.deepEqual((item.applied_months ?? []).sort(), expected)
         assert.equal(item.last_applied_month, expected.at(-1) ?? '')
       }

@@ -11,7 +11,7 @@ import type { Transaction, RecurringTransaction, Memo } from '@/lib/types'
 import { formatRecurringSchedule, formatAmount, todayStr } from '@/lib/utils'
 import { getDateInDisplayMonth, getCurrentDisplayMonth, getMonthStartDay, getMonthRange } from '@/lib/monthStart'
 import { fetcher } from '@/lib/fetcher'
-import { isRecurringApplied } from '@/lib/recurring'
+import { isRecurringApplied, recurringAssetLabel } from '@/lib/recurring'
 import ListTab from '@/components/ledger/ListTab'
 import CalendarTab from '@/components/ledger/CalendarTab'
 import DayDetailSheet from '@/components/ledger/DayDetailSheet'
@@ -122,7 +122,7 @@ export default function LedgerPage() {
       const res = await ledgerRequest(`/api/recurring/${encodeURIComponent(r.id)}/apply`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ month: currentMonthKey, month_start_day: monthStartDay ?? 1 }),
+        body: JSON.stringify({ month: currentMonthKey, month_start_day: monthStartDay ?? 1, revision: r.revision }),
       })
       const result = await res.json()
       if (!res.ok) {
@@ -130,7 +130,8 @@ export default function LedgerPage() {
           transactionsChanged({ recurring: true })
           return
         }
-        if (result.error_detail?.code === 'CONFLICT') transactionsChanged({ recurring: true })
+        if (res.status === 404 || ['CONFLICT', 'INVALID_TARGET'].includes(result.error_detail?.code))
+          transactionsChanged({ recurring: true })
         setApplyError(result.error || '반복 거래를 적용하지 못했습니다.')
         return
       }
@@ -406,6 +407,12 @@ export default function LedgerPage() {
             <button className="ml-2 text-[var(--color-primary)]" onClick={() => mutateRecurring()}>다시 시도</button>
           </div>
         )}
+        {view === 'list' && applyError && (
+          <div role="alert" className="mx-4 mb-2 flex items-center gap-2 text-sm text-[var(--color-expense)]">
+            <p className="flex-1">{applyError}</p>
+            <button type="button" className="p-2 underline" onClick={() => setApplyError('')}>닫기</button>
+          </div>
+        )}
         {/* 반복 거래 배너 */}
         {view === 'list' && !txError && !isFiltering && isCurrentMonth && pendingRecurring.length > 0 && (
           <div className="mx-4 mt-0 mb-2 rounded-2xl border border-[var(--color-primary)] bg-[var(--color-primary)]/5 p-3 space-y-2">
@@ -413,19 +420,18 @@ export default function LedgerPage() {
             <Repeat size={14} className="text-[var(--color-primary)]" />
             <p className="text-[13px] font-semibold text-[var(--color-primary)]">오늘까지 미적용 반복 거래 {pendingRecurring.length}건</p>
           </div>
-          {applyError && <p role="alert" className="text-sm text-[var(--color-expense)]">{applyError}</p>}
           {pendingRecurring.map(r => (
-            <div key={r.id} className="flex items-center justify-between bg-[var(--color-surface)] rounded-xl px-3 py-2">
-              <div>
+            <div key={`${r.id}:${r.revision}`} className="flex items-center justify-between gap-2 bg-[var(--color-surface)] rounded-xl px-3 py-2">
+              <div className="min-w-0 break-words">
                 <p className="text-[13px] font-medium text-[var(--color-text)]">{r.content}</p>
                 <p className="text-[11px] text-[var(--color-text-sub)]">
-                  {formatRecurringSchedule(r)}
+                  {formatRecurringSchedule(r)} · {recurringAssetLabel(r, assets)}
                 </p>
               </div>
               <button
                 onClick={() => applyRecurring(r)}
                 disabled={applyingId !== null}
-                className="px-3 py-1.5 rounded-lg bg-[var(--color-primary)] text-white text-[12px] font-semibold disabled:opacity-50"
+                className="shrink-0 px-3 py-1.5 rounded-lg bg-[var(--color-primary)] text-white text-[12px] font-semibold disabled:opacity-50"
               >
                 {applyingId === r.id ? '적용 중…' : '적용'}
               </button>

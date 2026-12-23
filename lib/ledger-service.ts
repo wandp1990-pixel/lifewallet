@@ -901,7 +901,7 @@ export async function deleteAsset(tx: LedgerTx, requestId: string, id: string) {
         'UPDATE ' +
         table +
         " SET asset_id=CASE WHEN asset_id=? THEN '' ELSE asset_id END,from_asset_id=CASE WHEN from_asset_id=? THEN '' ELSE from_asset_id END,to_asset_id=CASE WHEN to_asset_id=? THEN '' ELSE to_asset_id END" +
-        (table === 'recurring_transactions' ? ',enabled=0' : '') +
+        (table === 'recurring_transactions' ? ',enabled=0,revision=revision+1' : '') +
         ' WHERE ' +
         linked,
       args: [id, id, id, id, id, id],
@@ -941,7 +941,7 @@ export async function deleteCategory(tx: LedgerTx, requestId: string, id: string
     args: [id],
   })
   await tx.execute({
-    sql: "UPDATE recurring_transactions SET category_id='' WHERE category_id=?",
+    sql: "UPDATE recurring_transactions SET category_id='',revision=revision+1 WHERE category_id=?",
     args: [id],
   })
   await tx.execute({ sql: 'DELETE FROM categories WHERE id=?', args: [id] })

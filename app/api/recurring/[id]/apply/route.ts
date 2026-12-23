@@ -1,10 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { ownerApi } from '@/lib/ledger-api'
-import { ledgerWrite } from '@/lib/ledger-service'
+import { ledgerWrite, onlyFields } from '@/lib/ledger-service'
 import { fail } from '@/lib/ledger-errors'
 import { getDateInDisplayMonth } from '@/lib/monthStart'
 import { checkRecurringReplay, defaultApplyKey, saveRecurringEntry } from '../../application'
-import { requireMonthStartDay, requireRecurringDay } from '../../validation'
+import { requireMonthStartDay, requireRecurringDay, templateRevision } from '../../validation'
 
 export const dynamic = 'force-dynamic'
 
@@ -13,20 +13,24 @@ export const POST = ownerApi(async (req: NextRequest, { params }: { params: Prom
   const body = await req.json().catch(() => null)
   if (!body || typeof body !== 'object' || Array.isArray(body))
     fail('INVALID_INPUT', '반복 거래 적용 월을 확인해주세요.')
+  onlyFields(body, ['month', 'month_start_day', 'monthStartDay', 'revision'])
+  const revision = templateRevision(body.revision)
   const month = body.month
   const start = body.month_start_day ?? body.monthStartDay ?? 1
   const day = typeof start === 'string' ? Number(start) : start
   requireMonthStartDay(day)
   if (typeof month !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month))
     fail('INVALID_DATE', '유효한 회계월과 시작일이 필요합니다.')
-  const key = req.headers.get('idempotency-key') ?? await defaultApplyKey(id, month)
-  const result = await ledgerWrite('app.apply_recurring', key, { id, month, day }, async tx => {
+  const key = req.headers.get('idempotency-key') ?? await defaultApplyKey(id, month, revision)
+  // Preserve the original request hash for retries from before versioning.
+  const payload = revision === 0 ? { id, month, day } : { id, month, day, revision }
+  const result = await ledgerWrite('app.apply_recurring', key, payload, async tx => {
     const row = (await tx.execute({ sql: 'SELECT * FROM recurring_transactions WHERE id=?', args: [id] })).rows[0]
     if (!row) fail('NOT_FOUND', '반복 거래를 찾을 수 없습니다.')
     requireRecurringDay(row.day_of_month)
     const [year, m] = month.split('-').map(Number)
     const date = getDateInDisplayMonth(year, m, row.day_of_month, day)
-    const saved = await saveRecurringEntry(tx, key, id, month, {
+    const saved = await saveRecurringEntry(tx, key, id, revision, month, {
       date, type: row.type, amount: row.amount, category_id: row.category_id, asset_id: row.asset_id,
       content: row.content, note: row.note, from_asset_id: row.from_asset_id, to_asset_id: row.to_asset_id, fee: row.fee,
     })

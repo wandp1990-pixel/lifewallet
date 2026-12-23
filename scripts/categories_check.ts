@@ -29,6 +29,7 @@ async function main() {
     'SELECT category_id FROM transactions UNION ALL SELECT category_id FROM recurring_transactions'
   )).rows.map(row => row.category_id)
   const auditCount = async () => (await db.execute('SELECT count(*) AS n FROM ledger_audit')).rows[0].n
+  const revision = async () => (await db.execute("SELECT revision FROM recurring_transactions WHERE id='r'")).rows[0].revision
   try {
     await initDb()
     await db.executeMultiple(`
@@ -58,6 +59,7 @@ async function main() {
     assert.equal((await save(body, 'list')).status, 500)
     assert.deepEqual(await list(), before)
     assert.deepEqual(await linked(), ['b', 'b'])
+    assert.equal(await revision(), 0)
     assert.equal(await auditCount(), 0)
     await db.execute('DROP TRIGGER stop_edit')
     const response = await save(body, 'list')
@@ -67,6 +69,7 @@ async function main() {
     assert.deepEqual(await (await save(body, 'list')).json(), after)
     assert.equal(await auditCount(), 4)
     assert.deepEqual(await linked(), ['', ''])
+    assert.equal(await revision(), 1)
     assert.deepEqual(after.map(cat => [cat.name, cat.order]), [['C', 0], ['New', 1], ['Changed', 2], ['D', 0]])
     assert.equal(after[0].visible, false)
     assert.equal(after[1].default_asset_id, 'bank')

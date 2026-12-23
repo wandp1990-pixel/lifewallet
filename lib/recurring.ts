@@ -1,5 +1,12 @@
 import { getCurrentDisplayMonth } from './monthStart'
-import type { RecurringTransaction } from './types'
+import type { Asset, RecurringTransaction } from './types'
+
+export function recurringAssetLabel(template: RecurringTransaction, assets: Asset[]) {
+  const name = (id: string) => assets.find(asset => asset.id === id)?.name || '계좌 확인 필요'
+  return template.type === 'transfer' || template.type === 'loan_repayment'
+    ? `${name(template.from_asset_id)} → ${name(template.to_asset_id)}`
+    : name(template.asset_id)
+}
 
 export function recurringMonth(date: string, startDay: number) {
   const { year, month } = getCurrentDisplayMonth(startDay, date)
