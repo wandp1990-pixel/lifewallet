@@ -158,6 +158,28 @@ async function _doInit() {
       payload_hash TEXT NOT NULL,
       response_json TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS recurring_applications (
+      recurring_id TEXT NOT NULL,
+      month TEXT NOT NULL,
+      PRIMARY KEY (recurring_id, month)
+    );
+
+    -- Old versions retained only the latest month and receipts for home-screen applications.
+    -- Only exact template/month keys are safe to recover. Never guess from amounts or dates.
+    INSERT OR IGNORE INTO recurring_applications (recurring_id, month)
+      SELECT id, last_applied_month FROM recurring_transactions WHERE last_applied_month <> '';
+    -- The stable request ID has the form recurring:<id>:YYYY-MM.
+    INSERT OR IGNORE INTO recurring_applications (recurring_id, month)
+      SELECT r.id, substr(l.request_id, -7)
+      FROM ledger_requests l JOIN recurring_transactions r
+        ON r.id = substr(l.request_id, 11, length(l.request_id) - 18)
+      WHERE l.request_id GLOB 'recurring:*:????-??'
+        AND CASE WHEN json_valid(l.response_json) THEN json_extract(l.response_json, '$.applied_month') END
+            = substr(l.request_id, -7);
+    UPDATE recurring_transactions AS r
+      SET last_applied_month = (SELECT MAX(month) FROM recurring_applications WHERE recurring_id=r.id)
+      WHERE EXISTS (SELECT 1 FROM recurring_applications WHERE recurring_id=r.id AND month>r.last_applied_month);
+
     CREATE TABLE IF NOT EXISTS ledger_audit (
       id TEXT PRIMARY KEY,
       request_id TEXT NOT NULL,

@@ -10,6 +10,7 @@ import type { Transaction, RecurringTransaction, Memo } from '@/lib/types'
 import { formatRecurringSchedule, formatAmount, todayStr } from '@/lib/utils'
 import { getDateInDisplayMonth, getCurrentDisplayMonth, getMonthStartDay, getMonthRange } from '@/lib/monthStart'
 import { fetcher } from '@/lib/fetcher'
+import { isRecurringApplied } from '@/lib/recurring'
 import ListTab from '@/components/ledger/ListTab'
 import CalendarTab from '@/components/ledger/CalendarTab'
 import DayDetailSheet from '@/components/ledger/DayDetailSheet'
@@ -106,7 +107,7 @@ export default function LedgerPage() {
   const currentMonthKey = `${year}-${String(month).padStart(2, '0')}`
   const isCurrentMonth = year === currentDisplayMonth.year && month === currentDisplayMonth.month
   const pendingRecurring = recurringList.filter(r => {
-    if (!r.enabled || r.last_applied_month === currentMonthKey || monthStartDay === null) return false
+    if (!r.enabled || isRecurringApplied(r, currentMonthKey) || monthStartDay === null) return false
     const dueDate = getDateInDisplayMonth(year, month, r.day_of_month, monthStartDay)
     return dueDate <= todayKey
   })
@@ -123,6 +124,10 @@ export default function LedgerPage() {
       })
       const result = await res.json()
       if (!res.ok) {
+        if (result.error_detail?.code === 'ALREADY_APPLIED') {
+          transactionsChanged({ recurring: true })
+          return
+        }
         setApplyError(result.error || '반복 거래를 적용하지 못했습니다.')
         return
       }
@@ -517,6 +522,7 @@ export default function LedgerPage() {
         defaultDate={addDate}
         onClose={() => { setAddSheetOpen(false); setEditSheetTx(null); setAddDate(undefined) }}
         recurringList={recurringList}
+        monthStartDay={monthStartDay ?? 1}
       />
 
       <DayDetailSheet

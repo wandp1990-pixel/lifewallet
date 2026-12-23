@@ -7,7 +7,10 @@ export const dynamic = 'force-dynamic'
 
 async function handleGET() {
   await initDb()
-  const rows = await db.execute('SELECT * FROM recurring_transactions ORDER BY day_of_month ASC, created_at ASC')
+  const rows = await db.execute(`
+    SELECT r.*, (SELECT group_concat(month) FROM recurring_applications WHERE recurring_id=r.id) AS months
+    FROM recurring_transactions r ORDER BY r.day_of_month ASC, r.created_at ASC
+  `)
   return NextResponse.json(rows.rows.map(rowToRecurring), { headers: { 'Cache-Control': 'no-store' } })
 }
 
