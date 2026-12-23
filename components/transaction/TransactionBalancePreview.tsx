@@ -1,21 +1,25 @@
-import type { Asset, Transaction } from '@/lib/types'
+import { useEffect, useRef } from 'react'
 import { formatNetFlow, todayStr } from '@/lib/utils'
-import { dateBalanceChanges, type TransactionFields } from './transactionFields'
+import { transactionBalanceChanges, type EditSnapshot, type TransactionFields } from './transactionFields'
 
 interface Props {
-  original: Transaction
+  snapshot: EditSnapshot
   fields: TransactionFields
   date: string
-  assets: Asset[]
+  refreshed: boolean
 }
 
-export default function DateBalancePreview({ original, fields, date, assets }: Props) {
-  if (date === original.date || date > todayStr()) return null
-  const changes = dateBalanceChanges(original, fields, date, assets)
+export default function TransactionBalancePreview({ snapshot, fields, date, refreshed }: Props) {
+  const preview = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (refreshed) preview.current?.scrollIntoView({ block: 'center' })
+  }, [refreshed])
+  if (date > todayStr()) return null
+  const changes = transactionBalanceChanges(snapshot, fields, date)
   if (!changes.length) return null
 
   return (
-    <div role="status" className="my-2 rounded-xl bg-[var(--color-surface-sub)] px-3 py-2.5 text-[13px]">
+    <div ref={preview} role="status" className="my-2 rounded-xl bg-[var(--color-surface-sub)] px-3 py-2.5 text-[13px]">
       <p className="mb-1 font-semibold text-[var(--color-text)]">저장 시 예상 변동</p>
       {changes.map(({ asset, debt, change }) => (
         <div key={asset.id} className="flex flex-wrap items-baseline justify-between gap-x-3 py-1">
