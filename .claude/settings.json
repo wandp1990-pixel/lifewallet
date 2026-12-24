@@ -1,24 +1,12 @@
 {
   "hooks": {
-    "UserPromptSubmit": [
-      {
-        "matcher": "(레이아웃|모바일|화면|컴포넌트|스타일|색상|탭|버튼|카드|폼|디자인|UI|CSS|Tailwind|반응형|헤더|네비|바텀|모달|시트|페이지|배포|빌드|구현|추가|수정|변경|만들어|만들줘|고쳐|개선|layout|mobile|component|style|design|frontend|page|deploy|build)",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "cat '/mnt/d/99. ZiReE/ZiReE/README.md' '/mnt/d/99. ZiReE/ZiReE/AI_BOOTSTRAP.md' '/mnt/d/99. ZiReE/ZiReE/01. Projects/README.md' '/mnt/d/99. ZiReE/ZiReE/01. Projects/코딩/README.md' '/mnt/d/99. ZiReE/ZiReE/01. Projects/코딩/LifeWallet/README.md'",
-            "statusMessage": "LifeWallet README 계층 로드 중..."
-          }
-        ]
-      }
-    ],
     "Stop": [
       {
         "hooks": [
           {
             "type": "command",
-            "command": "echo '\\nLifeWallet 배포 절차와 URL은 단일 소스 문서 참조: ../README.md → lifewallet/DEPLOY.md'",
-            "statusMessage": "배포 단일 소스 확인..."
+            "command": "echo 'LifeWallet 진행 기록은 GitHub 이슈 #10, 배포 요청 시 절차는 DEPLOY.md를 확인하세요.'",
+            "statusMessage": "LifeWallet 작업 인계 안내"
           }
         ]
       }
