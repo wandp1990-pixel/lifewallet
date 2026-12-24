@@ -5,13 +5,19 @@
 
 ---
 
+## 안정화 작업 이어가기
+
+**[GitHub에서 진행 상황 확인·체크](https://github.com/wandp1990-pixel/lifewallet/issues/10)** · [15~31차 로드맵](docs/ROADMAP.md) · [Claude 시작 안내](CLAUDE.md) · [환경 재현과 검증](docs/HANDOFF.md)
+
+각 차수의 완료 여부는 이슈 #10에서 관리합니다. 15·16차는 확인된 개선 과제이며, 17~31차는 점검 결과에 따라 처리합니다.
+
 ## 로컬 개발
 
 ```bash
 npm run dev:fresh   # 캐시 클리어 + 서버 시작 (항상 이걸 사용)
 ```
 
-환경변수: `.env.local` (`.env.local.example` 참고)
+새 복제본에서는 먼저 [임시 DB 설정](docs/HANDOFF.md#환경-준비)을 확인하세요. 빌드와 서버 시작도 DB를 초기화할 수 있습니다. 실제 연결에 필요한 변수 이름은 [인증 및 DB 설정](docs/WORK_MCP.md)에 있습니다.
 
 ## 상위 관리 체계 연계
 
