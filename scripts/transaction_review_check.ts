@@ -213,6 +213,96 @@ async function main() {
     assert.equal((await concurrent.json()).error_detail.code, 'CONFLICT')
     assert.deepEqual(await posted(await GET(request('GET'), target(updated))), updated)
     console.log('Checkpoint flags refreshed without accepting stale transaction fields')
+
+    // New entries require a decision only for accounts on or before the checkpoint.
+    const { POST: apply } = await import('../app/api/recurring/[id]/apply/route')
+    await db.executeMultiple(`
+      INSERT INTO wishlist (id,name) VALUES ('wish','Wish');
+      INSERT INTO recurring_transactions (id,type,amount,category_id,asset_id,day_of_month)
+        VALUES ('template','expense',50,'food','dst',3),('direct','expense',50,'food','dst',3);
+    `)
+    const create = (body: object, key: string) => POST(request('POST', body, key))
+    const dates = { src: '2025-01-02', dst: payload.date }
+    const send = (extra: object = {}) => create({
+      type: 'transfer', from_asset_id: 'src', to_asset_id: 'dst', date: dates.src, amount: 100, fee: 10,
+      expected_balance_dates: dates, balance_excluded_asset_ids: ['src'], balance_included_asset_ids: ['dst'], ...extra,
+    }, 'new-transfer')
+    const wish = (dst = dates.dst) => create({
+      ...payload, wishlist_id: 'wish', wishlist_revision: 0, asset_id: 'dst',
+      expected_balance_dates: { dst }, balance_included_asset_ids: ['dst'],
+    }, 'new-wish')
+    // A template draft can override the account, in this case to a post-checkpoint one.
+    const template = (src = dates.src, extra: object = {}) => create({
+      ...payload, recurring_id: 'template', month_start_day: 1, asset_id: 'src',
+      expected_balance_dates: { src }, ...extra,
+    }, 'new-template')
+    const direct = (extra: object = {}) => apply(request('POST', {
+      month: '2025-01', expected_balance_dates: { dst: dates.dst }, balance_excluded_asset_ids: ['dst'], ...extra,
+    }, 'new-direct'), { params: Promise.resolve({ id: 'direct' }) })
+    async function fails(response: Response, code = 'INVALID_INPUT') {
+      assert.equal(response.status, 400)
+      assert.equal((await response.json()).error_detail.code, code)
+    }
+    const state = async () => ({
+      writes: await writes(), balances: await balances(),
+      counts: (await db.execute(`SELECT
+        (SELECT COUNT(*) FROM transactions) AS entries,
+        (SELECT COUNT(*) FROM recurring_applications) AS applications,
+        (SELECT COUNT(*) FROM recurring_entries) AS links,
+        (SELECT COUNT(*) FROM recurring_transactions WHERE last_applied_month<>'') AS applied,
+        is_done,revision FROM wishlist WHERE id='wish'`)).rows[0],
+    })
+    const beforeCreate = await state()
+    for (const expected_balance_dates of [
+      null, [], {}, { src: dates.src }, { ...dates, cash: '' }, { ...dates, dst: '2025-02-29' },
+    ]) await fails(await send({ expected_balance_dates }))
+    for (const balance_included_asset_ids of [
+      null, 'dst', [], ['src'], ['dst','dst'], ['dst','cash'], [1],
+    ]) await fails(await send({ balance_included_asset_ids }))
+    await fails(await send({ expected_balance_dates: { ...dates, src: '' } }), 'CHECKPOINT_CONFLICT')
+    await fails(await wish(''), 'CHECKPOINT_CONFLICT')
+    await fails(await template(''), 'CHECKPOINT_CONFLICT')
+    await fails(await template(dates.src, { balance_excluded_asset_ids: ['src'] }))
+    await fails(await direct({ expected_balance_dates: { dst: '' } }), 'CHECKPOINT_CONFLICT')
+    await fails(await direct({ balance_excluded_asset_ids: [] }))
+    assert.deepEqual(await state(), beforeCreate)
+
+    const sent = await posted(await send(), 201)
+    assert.deepEqual(sent.balance_effects, { src: true, dst: false })
+    assert.deepEqual(await balances(), [890, 375])
+    const bought = await posted(await wish(), 201)
+    assert.deepEqual(bought.balance_effects, { dst: false })
+    const draft = await posted(await template(), 201)
+    assert.deepEqual(draft.balance_effects, { src: true })
+    const applied = await (await direct()).json()
+    assert.equal(applied.duplicate, false)
+    assert.deepEqual(applied.transaction.balance_effects, { dst: true })
+    const afterCreate = await state()
+    assert.deepEqual(afterCreate.balances, [790, 325])
+    assert.deepEqual({ ...afterCreate.counts }, {
+      entries: Number(beforeCreate.counts.entries) + 4, applications: 2, links: 2, applied: 2, is_done: 1, revision: 1,
+    })
+    await db.execute("UPDATE assets SET balance_date='' WHERE id IN ('src','dst')")
+    assert.deepEqual(await posted(await send(), 201), sent)
+    assert.deepEqual(await posted(await wish(), 201), bought)
+    assert.deepEqual(await posted(await template(), 201), draft)
+    assert.deepEqual(await (await direct()).json(), { ...applied, duplicate: true })
+    await fails(await direct({ balance_included_asset_ids: ['dst'], balance_excluded_asset_ids: [] }), 'IDEMPOTENCY_CONFLICT')
+    await fails(await direct({ expected_balance_dates: { dst: '' } }), 'IDEMPOTENCY_CONFLICT')
+    assert.deepEqual(await state(), afterCreate)
+
+    // Replay a direct-apply receipt written with the original (pre-checkpoint) payload shape.
+    const { ledgerWrite } = await import('../lib/ledger-service')
+    await ledgerWrite('app.apply_recurring', 'legacy-apply', { id: 'direct', month: '2025-01', day: 1 }, async () => applied)
+    const oldApply = await apply(request('POST', { month: '2025-01', monthStartDay: '1' }, 'legacy-apply'), {
+      params: Promise.resolve({ id: 'direct' }),
+    })
+    assert.equal(oldApply.status, 201)
+    assert.equal((await oldApply.json()).transaction.id, applied.transaction.id)
+    const automatic = await posted(await create({ ...payload, asset_id: 'dst', expected_balance_dates: { dst: '' } }, 'auto'), 201)
+    assert.deepEqual(automatic.balance_effects, { dst: true })
+    assert.deepEqual(await balances(), [790, 225])
+    console.log('New entry checkpoint choices, wishlist and recurring rollback, balances and retries passed')
   } finally {
     db.close()
     await rm(dir, { recursive: true, force: true })

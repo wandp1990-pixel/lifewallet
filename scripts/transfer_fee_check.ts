@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
-import { transactionBalanceChanges, transactionEditSnapshot, transactionFields, validateFormTransaction } from '../components/transaction/transactionFields'
+import {
+  newTransactionSnapshot, transactionBalanceChanges, transactionEditSnapshot,
+  transactionFields, validateFormTransaction,
+} from '../components/transaction/transactionFields'
 import { assetBalanceDelta } from '../lib/finance'
 
 // Hidden inputs from a previous tab must not leak into the submitted transaction.
@@ -83,3 +86,49 @@ assert.deepEqual(transactionBalanceChanges(noCutoff, { ...moved, amount: 25_000 
 assert.deepEqual(transactionBalanceChanges(noCutoff, { ...moved, type: 'income' }, onCutoff)
   .map(row => row.change), [100_000])
 console.log('Repayment edit and balance checkpoint checks passed')
+
+// POST preview decisions are per account. Never assume an undecided entry
+// is included, carry a choice across checkpoints, or lose the sign of a debt.
+const funded = banks.map(a => ({ ...a, balance: 100_000 }))
+const apply = { cutoff: onCutoff, value: 'apply' } as const
+const alreadyIncluded = { cutoff: onCutoff, value: 'included' } as const
+const dayExpense = { ...expense, amount: 10_000 }
+const projected = (draft: ReturnType<typeof newTransactionSnapshot>) =>
+  draft?.rows.map(r => [r.change, r.balance])
+const undecided = newTransactionSnapshot(dayExpense, onCutoff, funded)!
+assert.equal(undecided.guard, null)
+assert.deepEqual(projected(undecided), [[null, null]])
+assert.deepEqual(projected(newTransactionSnapshot(dayExpense, onCutoff, funded, {
+  target: alreadyIncluded,
+})), [[0, 100_000]])
+assert.deepEqual(projected(newTransactionSnapshot(dayExpense, onCutoff, funded, {
+  target: apply,
+})), [[-10_000, 90_000]])
+const stale = newTransactionSnapshot(dayExpense, onCutoff, funded, {
+  target: { ...apply, cutoff: '2025-01-02' },
+})
+assert.equal(stale?.guard, null)
+const laterIncome = newTransactionSnapshot({ ...dayExpense, type: 'income' }, '2025-01-02', funded, {
+  target: alreadyIncluded,
+})
+assert.deepEqual(projected(laterIncome), [[10_000, 110_000]])
+assert.deepEqual(laterIncome?.guard, {
+  expected_balance_dates: { target: onCutoff }, balance_included_asset_ids: [], balance_excluded_asset_ids: [],
+})
+assert.equal(newTransactionSnapshot(transfer, onCutoff, funded.slice(1)), null)
+assert.equal(newTransactionSnapshot(transfer, onCutoff, funded, { source: apply })?.guard, null)
+const split = newTransactionSnapshot(transfer, onCutoff, funded, { source: apply, target: alreadyIncluded })
+assert.deepEqual(projected(split), [[-51_200, 48_800], [0, 100_000]])
+assert.deepEqual(split?.guard, {
+  expected_balance_dates: { source: onCutoff, target: onCutoff },
+  balance_included_asset_ids: ['target'], balance_excluded_asset_ids: ['source'],
+})
+const negative = newTransactionSnapshot(transfer, onCutoff, twoBanks, { target: apply })
+assert.deepEqual(projected(negative), [[-51_200, -51_200], [50_000, 50_000]])
+const payAccounts = [funded[0], { ...accounts[1], balance: -50_000 }]
+const repayment = newTransactionSnapshot(loan, onCutoff, payAccounts, { source: apply, target: apply })
+assert.deepEqual(projected(repayment), [[-50_000, 50_000], [-48_800, 1_200]])
+const excessive = { ...loan, amount: 60_000 }
+assert.equal(newTransactionSnapshot(excessive, onCutoff, payAccounts, { source: apply, target: apply })?.guard, null)
+assert.ok(newTransactionSnapshot(excessive, onCutoff, payAccounts, { source: apply, target: alreadyIncluded })?.guard)
+console.log('New transaction decisions, stale cutoffs, account previews and loan principal passed')

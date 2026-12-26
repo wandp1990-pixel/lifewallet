@@ -1,6 +1,7 @@
 import db, { initDb } from '@/lib/db'
 import { fail } from '@/lib/ledger-errors'
-import { saveTransaction, type LedgerTx } from '@/lib/ledger-service'
+import type { LedgerTx } from '@/lib/ledger-service'
+import { saveNewTransaction } from '../transactions/checkpoints'
 import { checkTemplateRevision } from './validation'
 
 // Older clients omit a key. Reuse a matching live receipt, but never recycle
@@ -65,7 +66,7 @@ export async function saveRecurringEntry(
     if (!rows[0]?.enabled) fail('INVALID_TARGET', '사용할 수 없는 반복 거래입니다. 목록을 새로고침해주세요.')
     fail('ALREADY_APPLIED', '해당 회계월에 이미 적용된 반복 거래입니다.')
   }
-  const saved = await saveTransaction(tx, key, fields)
+  const saved = await saveNewTransaction(tx, key, fields)
   await tx.batch([
     {
       sql: 'INSERT INTO recurring_entries (transaction_id, recurring_id, month, month_start_day) VALUES (?,?,?,?)',

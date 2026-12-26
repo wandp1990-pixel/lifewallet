@@ -3,7 +3,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import db, { initDb } from '@/lib/db'
 import { ownerApi, requestKey } from '@/lib/ledger-api'
 import { transactionAssetIds } from '@/lib/finance'
-import { fail, validDate } from '@/lib/ledger-errors'
+import { fail } from '@/lib/ledger-errors'
+import { checkBalanceDates } from '../checkpoints'
 import {
   ledgerWrite, saveTransaction, selectTransaction, deleteTransaction, withBalanceEffects, onlyFields, type LedgerTx,
 } from '@/lib/ledger-service'
@@ -44,21 +45,8 @@ async function checkedTransaction(
       !isDeepStrictEqual(current, { ...previous, balance_effects: current.balance_effects })))
     fail('CONFLICT', '다른 곳에서 거래가 변경됐습니다. 새로고침 후 다시 확인해주세요.')
   if (expectedDates !== undefined) {
-    const ids = [...transactionAssetIds(current, { ...current, ...changes })]
-    if (!expectedDates || typeof expectedDates !== 'object' || Array.isArray(expectedDates) ||
-        Object.keys(expectedDates).length !== ids.length ||
-        ids.some(id => !Object.hasOwn(expectedDates, id)) ||
-        Object.values(expectedDates).some(value => value !== '' && !validDate(value)))
-      fail('INVALID_INPUT', '수정 전후 자산의 잔액 기준일을 확인해주세요.')
-    const dates = expectedDates as Record<string, string>
-    const { rows } = await tx.execute({
-      sql: 'SELECT id, balance_date FROM assets WHERE id IN (' + ids.map(() => '?').join(',') + ')',
-      args: ids,
-    })
-    if (rows.length !== ids.length) fail('NOT_FOUND', '거래에 연결된 자산을 찾을 수 없습니다.')
-    if (changed || rows.some(row => row.balance_date !== dates[String(row.id)]))
-      fail('CHECKPOINT_CONFLICT', '잔액 기준일 또는 반영 여부가 바뀌었습니다. 예상 변동을 확인한 뒤 다시 저장해주세요.',
-        { balance_effects: current.balance_effects })
+    const ids = transactionAssetIds(current, { ...current, ...changes })
+    await checkBalanceDates(tx, ids, expectedDates, { current, changed })
   }
   return current
 }

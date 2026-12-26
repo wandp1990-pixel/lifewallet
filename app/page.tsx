@@ -19,6 +19,7 @@ import MonthlyTab from '@/components/ledger/MonthlyTab'
 import MemoTab from '@/components/ledger/MemoTab'
 import { SkeletonCard, SkeletonSummaryCard } from '@/components/ui/Skeleton'
 import AddTransactionSheet from '@/components/transaction/AddTransactionSheet'
+import { newTransactionSnapshot, transactionFields } from '@/components/transaction/transactionFields'
 import MemoForm from '@/components/memo/MemoForm'
 import MemoDetail from '@/components/memo/MemoDetail'
 import ThemeToggle from '@/components/ui/ThemeToggle'
@@ -59,6 +60,7 @@ export default function LedgerPage() {
   // 달력 탭: 선택한 날짜 상세 시트. addDate는 그 날짜로 거래 추가 시 프리셋.
   const [selectedDate, setSelectedDate] = useState<string | null>(null)
   const [addDate, setAddDate] = useState<string | undefined>(undefined)
+  const [recurringDraft, setRecurringDraft] = useState<{ template: RecurringTransaction; date: string; conflict?: string }>()
   const [applyError, setApplyError] = useState('')
   const [applyingId, setApplyingId] = useState<string | null>(null)
   const [memoFormOpen, setMemoFormOpen] = useState(false)
@@ -117,15 +119,32 @@ export default function LedgerPage() {
   async function applyRecurring(r: RecurringTransaction) {
     if (applyingId) return
     setApplyError('')
+    const date = getDateInDisplayMonth(year, month, r.day_of_month, monthStartDay ?? 1)
+    const preview = newTransactionSnapshot(transactionFields(r), date, assets)
+    if (!preview) {
+      setApplyError('반복 거래에 연결된 자산을 확인해주세요.')
+      return
+    }
+    // Keep one-tap application when all accounts post automatically.
+    if (!preview.guard) {
+      setRecurringDraft({ template: r, date })
+      return
+    }
     setApplyingId(r.id)
     try {
       const res = await ledgerRequest(`/api/recurring/${encodeURIComponent(r.id)}/apply`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ month: currentMonthKey, month_start_day: monthStartDay ?? 1, revision: r.revision }),
+        body: JSON.stringify({
+          month: currentMonthKey, month_start_day: monthStartDay ?? 1, revision: r.revision, ...preview.guard,
+        }),
       })
       const result = await res.json()
       if (!res.ok) {
+        if (result.error_detail?.code === 'CHECKPOINT_CONFLICT') {
+          setRecurringDraft({ template: r, date, conflict: result.error })
+          return
+        }
         if (result.error_detail?.code === 'ALREADY_APPLIED') {
           transactionsChanged({ recurring: true })
           return
@@ -524,12 +543,13 @@ export default function LedgerPage() {
       </div>
 
       <AddTransactionSheet
-        open={addSheetOpen || !!editSheetTx}
+        open={addSheetOpen || !!editSheetTx || !!recurringDraft}
         mode={editSheetTx ? 'edit' : 'new'}
         initial={editSheetTx ?? undefined}
         transactionId={editSheetTx?.id}
-        defaultDate={addDate}
-        onClose={() => { setAddSheetOpen(false); setEditSheetTx(null); setAddDate(undefined) }}
+        defaultDate={recurringDraft?.date ?? addDate}
+        recurringDraft={addSheetOpen || editSheetTx ? undefined : recurringDraft}
+        onClose={() => { setAddSheetOpen(false); setEditSheetTx(null); setAddDate(undefined); setRecurringDraft(undefined) }}
         recurringList={recurringList}
         monthStartDay={monthStartDay ?? 1}
       />

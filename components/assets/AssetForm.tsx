@@ -399,7 +399,7 @@ export default function AssetForm({ open, onClose, editing }: Props) {
             onChange={e => set('balance_date', e.target.value)}
             className="tds-field"
           />
-          <p className="mt-1 text-[11px] text-[var(--color-text-sub)]">이 날짜 이후 입력한 내역만 현재 잔액에 반영됩니다</p>
+          <p className="mt-1 text-[11px] text-[var(--color-text-sub)]">기준일 다음 날부터는 자동 반영됩니다. 기준일 당일과 이전 거래는 등록할 때 이미 포함된 금액인지 선택하세요.</p>
         </div>
 
         {/* 대출 추가 필드 */}

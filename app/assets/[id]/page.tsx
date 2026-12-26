@@ -143,11 +143,11 @@ function LoanDetail({ asset, transactions }: DetailProps) {
               </div>
             )}
 
-            {/* 기준일 이전 상환 — 잔액 미반영(참고) */}
+            {/* 기준 잔액에 포함된 상환 */}
             {preRepays.length > 0 && (
               <>
                 <div className="px-4 py-2 border-t border-[var(--color-border)] bg-[var(--color-surface-sub)]">
-                  <p className="text-xs text-[var(--color-text-sub)]">기준일 이전 · 잔액 미반영</p>
+                  <p className="text-xs text-[var(--color-text-sub)]">기준 잔액에 이미 포함된 상환</p>
                 </div>
                 {preRepays.map(tx => (
                   <div key={tx.id} className="flex items-center justify-between gap-3 px-4 py-3 border-b border-[var(--color-border)] last:border-b-0 opacity-60">
@@ -268,11 +268,11 @@ function BalanceHistory({ asset, transactions }: DetailProps) {
         <span className="shrink-0 text-sm font-semibold text-[var(--color-text)]">{showBalance(baselineAmount)}원</span>
       </div>
 
-      {/* 기준일 이전 거래 — 잔액 미반영(참고) */}
+      {/* 기준 잔액에 포함된 거래 */}
       {pre.length > 0 && (
         <>
           <div className="px-4 py-2 border-t border-[var(--color-border)] bg-[var(--color-surface-sub)]">
-            <p className="text-xs text-[var(--color-text-sub)]">기준일 이전 · 잔액 미반영</p>
+            <p className="text-xs text-[var(--color-text-sub)]">기준 잔액에 이미 포함된 거래</p>
           </div>
           {pre.map(tx => (
             <div key={tx.id} className="flex items-center justify-between gap-3 px-4 py-3 border-b border-[var(--color-border)] last:border-b-0 opacity-60">
