@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useId, type ReactNode } from 'react'
+import { useId, useLayoutEffect, useRef, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Trash2 } from 'lucide-react'
 
@@ -11,6 +11,7 @@ interface ConfirmDialogProps {
   confirmLabel?: string
   cancelLabel?: string
   loading?: boolean
+  confirmDisabled?: boolean
   onConfirm: () => void
   onClose: () => void
 }
@@ -22,62 +23,89 @@ export default function ConfirmDialog({
   confirmLabel = '확인',
   cancelLabel = '취소',
   loading = false,
+  confirmDisabled = false,
   onConfirm,
   onClose,
 }: ConfirmDialogProps) {
   const titleId = useId()
   const descriptionId = useId()
+  const dialog = useRef<HTMLDialogElement>(null)
+  const content = useRef<HTMLDivElement>(null)
+  const cancel = useRef<HTMLButtonElement>(null)
 
-  useEffect(() => {
-    if (!open) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !loading) onClose()
-    }
-    document.addEventListener('keydown', onKey)
-    const prevOverflow = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
+  useLayoutEffect(() => {
+    const modal = dialog.current
+    if (!open || !modal) return
+    const trigger = document.activeElement
+    modal.showModal()
     return () => {
-      document.removeEventListener('keydown', onKey)
-      document.body.style.overflow = prevOverflow
+      modal.close()
+      if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus({ preventScroll: true })
     }
-  }, [open, loading, onClose])
+  }, [open])
+
+  useLayoutEffect(() => {
+    if (!open) return
+    if (loading) dialog.current?.focus({ preventScroll: true })
+    else {
+      // Start on the safe action, including after a conflict updates the amounts.
+      if (content.current) content.current.scrollTop = 0
+      cancel.current?.focus({ preventScroll: true })
+    }
+  }, [open, loading])
 
   if (!open || typeof document === 'undefined') return null
 
   return createPortal(
-    <div
-      className="tds-fade-in fixed inset-0 z-[200] flex items-center justify-center bg-[rgba(2,9,19,0.5)] px-4"
-      onClick={() => {
+    <dialog
+      ref={dialog}
+      className="tds-slide-up m-auto max-h-none w-[calc(100%-2rem)] max-w-sm rounded-2xl bg-[var(--color-surface)] shadow-[var(--shadow-e4)] backdrop:bg-[rgba(2,9,19,0.5)]"
+      role="alertdialog"
+      aria-modal="true"
+      aria-labelledby={titleId}
+      aria-describedby={description ? descriptionId : undefined}
+      aria-busy={loading}
+      onCancel={e => {
+        e.preventDefault()
         if (!loading) onClose()
       }}
+      onKeyDown={e => {
+        // Escape belongs to the top dialog, not the sheet underneath it.
+        if (e.key === 'Escape') e.stopPropagation()
+        if (e.key !== 'Tab') return
+        e.preventDefault()
+        if (loading) return
+        const items: HTMLElement[] = [...e.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled)')]
+        const body = content.current
+        if (body && body.scrollHeight > body.clientHeight) items.unshift(body)
+        const index = items.indexOf(document.activeElement as HTMLElement)
+        items[(index + (e.shiftKey ? -1 : 1) + items.length) % items.length]?.focus()
+      }}
+      onClick={e => {
+        e.stopPropagation()
+        if (e.target === e.currentTarget && !loading) onClose()
+      }}
     >
-      <div
-        className="tds-slide-up w-full max-w-sm rounded-2xl bg-[var(--color-surface)] p-5 shadow-[var(--shadow-e4)]"
-        role="alertdialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        aria-describedby={description ? descriptionId : undefined}
-        onClick={e => e.stopPropagation()}
-      >
-        <div className="mb-5 flex items-start gap-3">
+      <div className="flex max-h-[calc(100dvh-2rem)] flex-col p-5">
+        <div className="flex shrink-0 items-center gap-3">
           <div className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-[var(--color-expense-subtle)]">
-            <Trash2 size={19} className="text-[var(--color-expense)]" />
+            <Trash2 aria-hidden size={19} className="text-[var(--color-expense)]" />
           </div>
-          <div className="min-w-0 pt-0.5">
-            <h2 id={titleId} className="text-[16px] font-semibold leading-6 text-[var(--color-text)]">
-              {title}
-            </h2>
-            {description && (
-              <div id={descriptionId} className="mt-1 text-[14px] leading-5 text-[var(--color-text-body)]">
-                {description}
-              </div>
-            )}
-          </div>
+          <h2 id={titleId} className="text-[16px] font-semibold leading-6 text-[var(--color-text)]">
+            {title}
+          </h2>
         </div>
-        <div className="flex gap-3">
+        {description && (
+          <div ref={content} id={descriptionId} tabIndex={-1}
+            className="mt-3 min-h-0 overflow-y-auto overscroll-contain text-[14px] leading-5 wrap-anywhere text-[var(--color-text)]/80">
+            {description}
+          </div>
+        )}
+        <div className="mt-5 flex shrink-0 gap-3">
           <button
+            ref={cancel}
             type="button"
-            className="h-12 flex-1 rounded-xl border border-[var(--color-border)] text-[15px] font-medium text-[var(--color-text)] transition-colors hover:bg-[var(--color-surface-sub)] disabled:opacity-50"
+            className="min-h-12 flex-1 rounded-xl border border-[var(--color-border)] text-[15px] font-medium text-[var(--color-text)] transition-colors hover:bg-[var(--color-surface-sub)] disabled:opacity-50"
             onClick={onClose}
             disabled={loading}
           >
@@ -85,15 +113,15 @@ export default function ConfirmDialog({
           </button>
           <button
             type="button"
-            className="h-12 flex-1 rounded-xl bg-[var(--color-expense)] text-[15px] font-semibold text-white transition-opacity disabled:opacity-50"
+            className="min-h-12 flex-1 rounded-xl bg-[var(--color-expense-strong)] text-[15px] font-semibold text-[var(--color-surface)] transition-opacity disabled:opacity-50"
             onClick={onConfirm}
-            disabled={loading}
+            disabled={loading || confirmDisabled}
           >
             {loading ? '삭제 중...' : confirmLabel}
           </button>
         </div>
       </div>
-    </div>,
+    </dialog>,
     document.body
   )
 }

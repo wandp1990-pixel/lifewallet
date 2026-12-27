@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawn } from 'node:child_process'
 import { randomBytes, createHmac } from 'node:crypto'
+import { transactionDeleteSnapshot } from '../components/transaction/transactionFields'
 
 // Requires an already-built .next directory. All HTTP writes use this temporary
 // SQLite database and locally generated test credentials, never .env.local.
@@ -170,7 +171,8 @@ async function main() {
       body: JSON.stringify({ amount: 2_700_000 }),
     })
     assert.equal(patch.status, 200, await patch.clone().text())
-    assert.equal((await patch.json()).amount, 2_700_000)
+    const edited = await patch.json()
+    assert.equal(edited.amount, 2_700_000)
     const totals = await rpc('query_ledger', { from: yesterday, to: today })
     assert.equal(totals.totals.income, 2_700_000)
     assert.equal(
@@ -182,11 +184,20 @@ async function main() {
       headers: { cookie, origin: 'https://attacker.invalid' },
     })
     assert.equal(crossOrigin.status, 403)
-    const removed = await fetch(origin + '/api/transactions/' + transaction.id, {
+    const updatedAssets = await (await fetch(origin + '/api/assets', { headers: { cookie } })).json()
+    const preview = transactionDeleteSnapshot(edited, updatedAssets)
+    assert.ok(preview.guard)
+    assert.deepEqual(preview.rows.map(r => [r.change, r.balance]), [[-2_700_000, 0]])
+    const remove = () => fetch(origin + '/api/transactions/' + transaction.id, {
       method: 'DELETE',
-      headers: { cookie, origin, 'Idempotency-Key': 'http-delete' },
+      headers: { cookie, origin, 'Content-Type': 'application/json', 'Idempotency-Key': 'http-delete' },
+      body: JSON.stringify(preview.guard),
     })
+    const removed = await remove()
     assert.equal(removed.status, 200)
+    assert.equal((await removed.json()).balances[0].balance, preview.rows[0].balance)
+    assert.equal((await (await remove()).json()).duplicate, true)
+    assert.equal((await (await fetch(origin + '/api/assets', { headers: { cookie } })).json())[0].balance, 0)
     assert.equal((await rpc('query_ledger', { from: yesterday, to: today })).totals.count, 0)
     assert.equal(
       (await db.execute({ sql: 'SELECT balance FROM assets WHERE id=?', args: [bank] })).rows[0]

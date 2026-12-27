@@ -1,5 +1,7 @@
 @import "tailwindcss";
 
+body:has(dialog:modal) { overflow: hidden; }
+
 @theme inline {
   --font-sans: 'Pretendard', -apple-system, BlinkMacSystemFont, sans-serif;
 
@@ -11,6 +13,7 @@
   /* 재무 시맨틱 */
   --color-income: #03b26c;
   --color-expense: #f04452;
+  --color-expense-strong: #c52638;
   --color-warning: #fe9800;
   /* 재무 시맨틱 — subtle 배경 / strong 텍스트 */
   --color-income-subtle: #edfbf4;
@@ -48,6 +51,7 @@
   --color-income-subtle: #10231a;
   --color-income-strong: #3ddc97;
   --color-expense-subtle: #2a1719;
+  --color-expense-strong: #ff8791;
   --color-warning-subtle: #2a2015;
   --color-warning-strong: #f5c97a;
 

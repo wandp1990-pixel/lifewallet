@@ -30,6 +30,7 @@ export default function TransactionItem({ tx, categories, assets, onDelete, onEd
   const [menuOpen, setMenuOpen] = useState(false)
   const { openDelete, dialogProps } = useTransactionDelete(onDelete)
   const menuRef = useRef<HTMLDivElement>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
 
   const category = categories.find(c => c.id === tx.category_id)
   const asset = assets.find(a => a.id === tx.asset_id)
@@ -76,6 +77,7 @@ export default function TransactionItem({ tx, categories, assets, onDelete, onEd
   function requestDelete(e: React.MouseEvent) {
     e.stopPropagation()
     setMenuOpen(false)
+    triggerRef.current?.focus({ preventScroll: true })
     openDelete(tx)
   }
 
@@ -103,6 +105,7 @@ export default function TransactionItem({ tx, categories, assets, onDelete, onEd
         <div className="flex items-center shrink-0">
           <div className="relative" ref={menuRef}>
             <button
+              ref={triggerRef}
               onClick={e => { e.stopPropagation(); setMenuOpen(v => !v) }}
               className="inline-flex h-11 w-11 items-center justify-center rounded-xl hover:bg-[var(--color-border)] transition-colors"
               aria-label="거래 메뉴"

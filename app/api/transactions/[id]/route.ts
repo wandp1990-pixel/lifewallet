@@ -3,7 +3,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import db, { initDb } from '@/lib/db'
 import { ownerApi, requestKey } from '@/lib/ledger-api'
 import { transactionAssetIds } from '@/lib/finance'
-import { fail } from '@/lib/ledger-errors'
+import { fail, validDate } from '@/lib/ledger-errors'
+import type { Transaction } from '@/lib/types'
 import { checkBalanceDates } from '../checkpoints'
 import {
   ledgerWrite, saveTransaction, selectTransaction, deleteTransaction, withBalanceEffects, onlyFields, type LedgerTx,
@@ -64,13 +65,42 @@ async function handlePATCH(req: NextRequest, { params }: Context) {
   return response
 }
 
+async function checkedDeletion(tx: LedgerTx, id: string, previous: Transaction | undefined, expected: unknown) {
+  if (expected === undefined) return checkedTransaction(tx, id, previous)
+  // Validate the preview against the original links. A concurrent edit may have
+  // moved the transaction to another account, which needs a new confirmation.
+  const linked = previous && transactionAssetIds(previous)
+  if (!linked || previous.id !== id || !Array.isArray(expected) || expected.length !== linked.size)
+    fail('INVALID_INPUT', '삭제할 거래와 계좌별 잔액을 확인해주세요.')
+  const byId = new Map<string, unknown>()
+  for (const asset of expected) {
+    if (!asset || !linked.has(asset.id) || byId.has(asset.id) ||
+        typeof asset.name !== 'string' || typeof asset.group_type !== 'string' ||
+        !Number.isSafeInteger(asset.balance) || (asset.balance_date !== '' && !validDate(asset.balance_date)))
+      fail('INVALID_INPUT', '삭제할 거래의 계좌별 잔액과 기준일을 확인해주세요.')
+    byId.set(asset.id, asset)
+  }
+
+  const current = await selectTransaction(tx, { transaction_id: id })
+  const ids = [...transactionAssetIds(current)]
+  const assets = ids.length ? (await tx.execute({
+    sql: 'SELECT id, name, group_type, balance, balance_date FROM assets WHERE id IN (' + ids.map(() => '?').join(',') + ')',
+    args: ids,
+  })).rows.map(row => ({ ...row })) : []
+  if (assets.length !== ids.length) fail('NOT_FOUND', '거래에 연결된 자산을 찾을 수 없습니다.')
+  if (!isDeepStrictEqual(previous, current) || assets.some(asset => !isDeepStrictEqual(byId.get(String(asset.id)), asset)))
+    fail('DELETE_CONFLICT', '거래 또는 계좌 정보가 변경됐습니다. 삭제 후 잔액을 다시 확인해주세요.',
+      { transaction: current, assets })
+  return current
+}
+
 async function handleDELETE(req: NextRequest, { params }: Context) {
   const { id } = await params
   const body = await readBody(req)
-  onlyFields(body, ['previous'])
+  onlyFields(body, ['previous', 'expected_assets'])
   const key = requestKey(req)
   const result = await ledgerWrite('app.delete_transaction', key, { id, ...body }, async tx =>
-    deleteTransaction(tx, key, await checkedTransaction(tx, id, body.previous)))
+    deleteTransaction(tx, key, await checkedDeletion(tx, id, body.previous, body.expected_assets)))
   return NextResponse.json({ ok: true, ...result })
 }
 
