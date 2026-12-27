@@ -1,5 +1,6 @@
 import { assetBalanceDelta, balanceEffectAfterEdit, isDebtAssetType, transactionAffectsBalance, transactionAssetIds, validateTransactionInput } from '@/lib/finance'
 import type { Asset, Transaction } from '@/lib/types'
+import { MAX_WON } from '@/lib/won-input'
 
 export type TransactionFields = Pick<Transaction,
   'type' | 'amount' | 'category_id' | 'asset_id' | 'from_asset_id' | 'to_asset_id' | 'fee'
@@ -53,6 +54,52 @@ export function transactionEditSnapshot(
 }
 
 export type EditSnapshot = NonNullable<ReturnType<typeof transactionEditSnapshot>>
+
+export type CheckpointChoice = 'included' | 'apply'
+export type CheckpointChoices = Record<string, { cutoff: string; value: CheckpointChoice }>
+
+// Use the same per-account decisions for the screen and the request. A transaction
+// that hasn't been confirmed yet has no projected balance and cannot be submitted.
+export function newTransactionSnapshot(
+  fields: TransactionFields, date: string,
+  assets: Pick<Asset, 'id' | 'name' | 'group_type' | 'balance_date' | 'balance'>[],
+  choices: CheckpointChoices = {},
+) {
+  const paired = fields.type === 'transfer' || fields.type === 'loan_repayment'
+  const ids = [...transactionAssetIds(fields)]
+  if (!date || fields.amount <= 0 || ids.length !== (paired ? 2 : 1)) return null
+  const rows = []
+  const included: string[] = []
+  const excluded: string[] = []
+  for (const id of ids) {
+    const asset = assets.find(a => a.id === id)
+    if (!asset) return null
+    const requiresChoice = !transactionAffectsBalance({ date }, asset)
+    const answer = choices[id]
+    const choice = requiresChoice && answer?.cutoff === asset.balance_date ? answer.value : undefined
+    if (choice === 'included') included.push(id)
+    if (choice === 'apply') excluded.push(id)
+    const debt = isDebtAssetType(asset.group_type)
+    const delta = choice === 'included' ? 0 : assetBalanceDelta(fields, id)
+    const next = requiresChoice && !choice ? null : asset.balance + delta
+    const error = next !== null && Math.abs(next) > MAX_WON ? '저장 후 잔액이 허용 범위를 벗어납니다.'
+      : debt && next !== null && next > 0 ? '남은 부채보다 많이 상환할 수 없습니다.' : ''
+    rows.push({
+      asset, debt, requiresChoice, choice, error,
+      change: next === null ? null : debt ? -delta : delta,
+      balance: next === null ? null : debt ? Math.abs(next) : next,
+    })
+  }
+  const needsChoice = rows.some(row => row.balance === null)
+  const guard = needsChoice || rows.some(row => row.error) ? null : {
+    expected_balance_dates: Object.fromEntries(rows.map(({ asset }) => [asset.id, asset.balance_date])),
+    balance_included_asset_ids: included,
+    balance_excluded_asset_ids: excluded,
+  }
+  return { rows, guard, needsChoice }
+}
+
+export type NewTransactionSnapshot = NonNullable<ReturnType<typeof newTransactionSnapshot>>
 
 // The asset screen displays debt as an amount owed, so a repayment reduces it.
 export function transactionBalanceChanges(

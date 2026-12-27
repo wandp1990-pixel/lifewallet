@@ -1,7 +1,7 @@
 'use client'
 
 import { useTransactionDelete } from '@/components/transaction/useTransactionDelete'
-import TransactionBalancePreview from './TransactionBalancePreview'
+import TransactionBalancePreview, { NewTransactionPreview } from './TransactionBalancePreview'
 import { useTransactionEdit } from './useTransactionEdit'
 import { useLedgerRequest } from '@/lib/use-ledger-request'
 import { parseWonInput, wonInputProps } from '@/lib/won-input'
@@ -152,8 +152,9 @@ export default function TransactionForm({ mode, initial, transactionId, wishlist
     to_asset_id: form.toAssetId,
     fee,
   })
-  const edit = useTransactionEdit(mode === 'edit' ? initial : undefined, fields)
-  const fieldError = fields && validateFormTransaction(fields, form.date, assets, categories, edit.previous)
+  const draft = useTransactionEdit(mode === 'edit' ? initial : undefined, fields, form.date)
+  const fieldError = fields && validateFormTransaction(fields, form.date, assets, categories, draft.previous)
+  const savingDisabled = saving || !!draft.notice || (!!draft.creation && !fieldError && !draft.guard)
 
   async function submit(continueAfter: boolean) {
     if (busy) return
@@ -162,7 +163,11 @@ export default function TransactionForm({ mode, initial, transactionId, wishlist
       return
     }
     if (fieldError) { setError(fieldError); return }
-    if (mode === 'edit' && !edit.snapshot) {
+    if (!form.date || form.date > todayStr()) {
+      setError('오늘까지의 거래 날짜를 선택해주세요.')
+      return
+    }
+    if (!draft.guard) {
       setError('거래에 연결된 자산을 확인해주세요.')
       return
     }
@@ -175,7 +180,7 @@ export default function TransactionForm({ mode, initial, transactionId, wishlist
         ...fields, date: form.date, content: form.content, note: form.note,
         wishlist_id: purchase?.id,
         wishlist_revision: purchase?.revision,
-        ...edit.snapshot?.guard,
+        ...draft.guard,
         month_start_day: mode === 'edit' && form.date !== initial.date ? getMonthStartDay() : undefined,
       }
 
@@ -193,7 +198,7 @@ export default function TransactionForm({ mode, initial, transactionId, wishlist
 
       if (!res.ok) {
         const data = await res.json()
-        edit.handleConflict(data?.error_detail)
+        draft.handleConflict(data?.error_detail)
         if (data?.error_detail?.code === 'ALREADY_APPLIED') transactionsChanged({ recurring: true })
         if (purchase && (data?.error_detail?.code === 'CONFLICT' || res.status === 404)) void refreshWishlist()
         setError(data.error ?? '저장 중 오류가 발생했습니다')
@@ -203,6 +208,7 @@ export default function TransactionForm({ mode, initial, transactionId, wishlist
       transactionsChanged({ recurring: res.headers.get('X-Recurring-Moved') === '1' })
       if (purchase) await refreshWishlist()
       if (continueAfter) {
+        draft.reset()
         setForm(f => ({ ...f, amount: '', content: '', note: '', fee: '' }))
       } else {
         router.back()
@@ -244,7 +250,7 @@ export default function TransactionForm({ mode, initial, transactionId, wishlist
           </h1>
           {mode === 'edit' ? (
             <button
-              onClick={() => edit.previous && openDelete(edit.previous)}
+              onClick={() => draft.previous && openDelete(draft.previous)}
               className="inline-flex h-11 w-11 items-center justify-center rounded-xl hover:bg-[var(--color-surface-sub)] transition-colors"
               aria-label="삭제"
             >
@@ -255,8 +261,8 @@ export default function TransactionForm({ mode, initial, transactionId, wishlist
           )}
         </div>
 
-        {(edit.notice || error) && (
-          <p role="alert" className="px-4 pb-3 text-sm text-[var(--color-expense)] font-medium">{edit.notice || error}</p>
+        {(draft.notice || error) && (
+          <p role="alert" className="px-4 pb-3 text-sm text-[var(--color-expense)] font-medium">{draft.notice || error}</p>
         )}
         {purchase ? (
           <p className="px-4 pb-3 text-sm text-[var(--color-text-sub)]">지출을 저장하면 위시리스트의 ‘{purchase.name}’ 항목도 완료됩니다.</p>
@@ -305,6 +311,7 @@ export default function TransactionForm({ mode, initial, transactionId, wishlist
           <div className="flex gap-2">
             <input
               type="date"
+              max={todayStr()}
               value={form.date}
               onChange={e => set('date', e.target.value)}
               className="tds-field flex-1 min-w-0 !w-auto"
@@ -317,8 +324,8 @@ export default function TransactionForm({ mode, initial, transactionId, wishlist
               오늘
             </button>
           </div>
-          {edit.snapshot && fields && !fieldError && (
-            <TransactionBalancePreview snapshot={edit.snapshot} fields={fields} date={form.date} refreshed={edit.refreshed} />
+          {draft.snapshot && fields && !fieldError && (
+            <TransactionBalancePreview snapshot={draft.snapshot} fields={fields} date={form.date} refreshed={draft.refreshed} />
           )}
         </div>
 
@@ -424,6 +431,11 @@ export default function TransactionForm({ mode, initial, transactionId, wishlist
           </div>
         )}
 
+        {draft.creation && !fieldError && (
+          <NewTransactionPreview snapshot={draft.creation} choose={draft.choose}
+            previewRef={draft.previewRef} refreshed={draft.refreshed} />
+        )}
+
         {/* 내용 */}
         <div>
           <label className="text-xs font-medium text-[var(--color-text-sub)] mb-1.5 block">내용</label>
@@ -474,7 +486,7 @@ export default function TransactionForm({ mode, initial, transactionId, wishlist
           <button
             type="button"
             onClick={() => submit(true)}
-            disabled={saving}
+            disabled={savingDisabled}
             className="flex-1 h-14 rounded-xl border border-[var(--color-border)] text-[15px] font-semibold text-[var(--color-text)] hover:bg-[var(--color-surface-sub)] transition-colors disabled:opacity-50"
           >
             저장 후 계속
@@ -483,7 +495,7 @@ export default function TransactionForm({ mode, initial, transactionId, wishlist
         <button
           type="button"
           onClick={() => submit(false)}
-          disabled={saving || !!edit.notice}
+          disabled={savingDisabled}
           className={`${mode === 'new' && !purchase ? 'flex-1' : 'w-full'} h-14 rounded-xl bg-[var(--color-primary)] text-white text-[15px] font-semibold hover:bg-[var(--color-primary-hover)] transition-colors disabled:opacity-50`}
         >
           {saving ? '저장 중…' : '저장'}

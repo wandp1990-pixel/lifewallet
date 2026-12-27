@@ -2,7 +2,8 @@ import { ownerApi, requestKey } from '@/lib/ledger-api'
 import { NextRequest, NextResponse } from 'next/server'
 import db, { initDb } from '@/lib/db'
 import { transactionRange } from '@/lib/transaction-range'
-import { ledgerWrite, saveTransaction, withBalanceEffects } from '@/lib/ledger-service'
+import { ledgerWrite, withBalanceEffects } from '@/lib/ledger-service'
+import { saveNewTransaction } from './checkpoints'
 import { fail, ledgerDate } from '@/lib/ledger-errors'
 import { recurringMonth, requireMonthStartDay } from '@/lib/recurring'
 import { checkRecurringReplay, saveRecurringEntry } from '../recurring/application'
@@ -51,9 +52,9 @@ async function handlePOST(req: NextRequest) {
         args: [wishlist_id, wishlist_revision],
       })
       if (!completed.rowsAffected) fail('CONFLICT', '위시리스트가 변경됐습니다. 기존 지출을 확인한 뒤 항목을 다시 열어주세요.')
-      return saveTransaction(tx, requestKeyValue, fields)
+      return saveNewTransaction(tx, requestKeyValue, fields)
     }
-    if (body.recurring_id === undefined) return saveTransaction(tx, requestKeyValue, body)
+    if (body.recurring_id === undefined) return saveNewTransaction(tx, requestKeyValue, body)
 
     // A template can be edited before saving. Mark the month of the actual entry atomically.
     const { recurring_id, recurring_revision, month_start_day, ...fields } = body

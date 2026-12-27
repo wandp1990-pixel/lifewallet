@@ -1,7 +1,7 @@
 'use client'
 
 import { useTransactionDelete } from '@/components/transaction/useTransactionDelete'
-import TransactionBalancePreview from './TransactionBalancePreview'
+import TransactionBalancePreview, { NewTransactionPreview } from './TransactionBalancePreview'
 import { useTransactionEdit } from './useTransactionEdit'
 import { useLedgerRequest } from '@/lib/use-ledger-request'
 
@@ -72,13 +72,14 @@ interface Props {
   transactionId?: string
   /** 새 거래 기본 날짜 'YYYY-MM-DD' (달력에서 특정 날 추가 시). 미지정 시 오늘 */
   defaultDate?: string
+  recurringDraft?: { template: RecurringTransaction; conflict?: string }
 }
 
 function isSheetTxType(type: string): type is TxType {
   return type === 'expense' || type === 'income' || type === 'transfer' || type === 'loan_repayment'
 }
 
-export default function AddTransactionSheet({ open, onClose, recurringList, monthStartDay, mode = 'new', initial, transactionId, defaultDate }: Props) {
+export default function AddTransactionSheet({ open, onClose, recurringList, monthStartDay, mode = 'new', initial, transactionId, defaultDate, recurringDraft }: Props) {
   const ledgerRequest = useLedgerRequest()
   const { categories, assets, transactionsChanged } = useStore()
 
@@ -146,14 +147,16 @@ export default function AddTransactionSheet({ open, onClose, recurringList, mont
     to_asset_id: toAssetId,
     fee: fee ?? 0,
   })
-  const edit = useTransactionEdit(mode === 'edit' ? initial : undefined, fields)
-  const isValid = (mode !== 'edit' || !!edit.snapshot) && !templateChanged && !alreadyApplied && !!date &&
-    calculation.canSave && fee !== null && validateFormTransaction(fields, date, assets, categories, edit.previous) === null
+  const draft = useTransactionEdit(mode === 'edit' ? initial : undefined, open ? fields : null, date)
+  const fieldsReady = !templateChanged && !alreadyApplied && !!date && date <= todayStr() &&
+    calculation.canSave && fee !== null && validateFormTransaction(fields, date, assets, categories, draft.previous) === null
+  const isValid = fieldsReady && !!draft.guard
 
   // Load the selected date before the sheet is interactive. A background
   // refresh of the same entry must not reset an edit in progress.
   useLayoutEffect(() => {
     if (!open) return
+    draft.reset()
     if (mode === 'edit' && initial) {
       const rawType = initial.type
       const t: TxType = rawType === 'income' || rawType === 'transfer' || rawType === 'loan_repayment' ? rawType : 'expense'
@@ -185,7 +188,15 @@ export default function AddTransactionSheet({ open, onClose, recurringList, mont
     setPanel('amount')
     setSaving(false)
     setSaveError('')
-  }, [open, mode, transactionId])
+    if (mode === 'new' && recurringDraft) {
+      applyRecurringTemplate(recurringDraft.template)
+      setPanel(null)
+      if (recurringDraft.conflict) {
+        draft.handleConflict({ code: 'CHECKPOINT_CONFLICT' })
+        setSaveError(recurringDraft.conflict)
+      }
+    }
+  }, [open, mode, transactionId, recurringDraft])
 
   useEffect(() => {
     if (!open) return
@@ -220,6 +231,7 @@ export default function AddTransactionSheet({ open, onClose, recurringList, mont
 
   function applyRecurringTemplate(r: RecurringTransaction) {
     if (!isSheetTxType(r.type)) return
+    draft.clearChoices()
     setSaveError('')
     setSelectedRecurring(r)
     setType(r.type)
@@ -269,7 +281,7 @@ export default function AddTransactionSheet({ open, onClose, recurringList, mont
 
     const fromTemplate = mode === 'new' && selectedRecurring
     const payload = {
-      ...edit.snapshot?.guard,
+      ...draft.guard,
       ...(mode === 'edit' && date !== initial?.date && { month_start_day: monthStartDay }),
       ...(fromTemplate && {
         recurring_id: fromTemplate.id, recurring_revision: fromTemplate.revision, month_start_day: monthStartDay,
@@ -292,6 +304,7 @@ export default function AddTransactionSheet({ open, onClose, recurringList, mont
       if (res.ok) {
         transactionsChanged({ recurring: !!fromTemplate || res.headers.get('X-Recurring-Moved') === '1' })
         if (continueAdding) {
+          draft.reset()
           resetCalc('')
           setFeeStr('')
           setContent('')
@@ -304,7 +317,7 @@ export default function AddTransactionSheet({ open, onClose, recurringList, mont
       } else {
         const result = await res.json()
         const code = result.error_detail?.code
-        if (edit.handleConflict(result.error_detail)) setPanel(null)
+        if (draft.handleConflict(result.error_detail)) setPanel(null)
         if (code === 'ALREADY_APPLIED' || (fromTemplate && ['CONFLICT', 'INVALID_TARGET'].includes(code)))
           transactionsChanged({ recurring: true })
         setSaveError(result.error || '거래를 저장하지 못했습니다.')
@@ -387,7 +400,7 @@ export default function AddTransactionSheet({ open, onClose, recurringList, mont
             )}
             {mode === 'edit' && (
               <button
-                onClick={() => edit.previous && openDelete(edit.previous)}
+                onClick={() => draft.previous && openDelete(draft.previous)}
                 className="text-[14px] text-[var(--color-expense)]"
               >삭제</button>
             )}
@@ -399,7 +412,16 @@ export default function AddTransactionSheet({ open, onClose, recurringList, mont
           </div>
         </div>
 
-        {(inputError || edit.notice || saveError) && <p role="alert" className="px-4 pb-2 text-sm text-[var(--color-expense)]">{inputError || edit.notice || saveError}</p>}
+        {(inputError || draft.notice || saveError) && <p role="alert" className="px-4 pb-2 text-sm text-[var(--color-expense)]">{inputError || draft.notice || saveError}</p>}
+        {fieldsReady && draft.creation && !draft.creation.guard && (
+          <button type="button" className="shrink-0 px-4 pb-2 text-left text-sm font-medium text-[var(--color-primary)] underline"
+            onClick={() => {
+              setPanel(null)
+              requestAnimationFrame(() => draft.previewRef.current?.scrollIntoView({ block: 'center' }))
+            }}>
+            {draft.creation.needsChoice ? '기준 잔액 반영 여부를 선택해주세요' : '예상 잔액을 확인해주세요'}
+          </button>
+        )}
         {/* Type tabs */}
         <div className="shrink-0 mx-4 mb-2">
           <div className="grid grid-cols-4 p-[3px] bg-[var(--color-surface-sub)] rounded-xl">
@@ -521,6 +543,7 @@ export default function AddTransactionSheet({ open, onClose, recurringList, mont
               <span className="w-[68px] shrink-0 text-[13px] font-medium text-[var(--color-text-sub)]">날짜</span>
               <input
                 type="date"
+                max={todayStr()}
                 value={date}
                 onChange={e => { setDate(e.target.value); setSaveError('') }}
                 onFocus={() => setPanel(null)}
@@ -531,8 +554,12 @@ export default function AddTransactionSheet({ open, onClose, recurringList, mont
                 className="px-3 py-2 text-[13px] font-semibold text-[var(--color-primary)] bg-[var(--color-primary-subtle)] rounded-xl shrink-0"
               >오늘</button>
             </div>
-            {edit.snapshot && isValid && (
-              <TransactionBalancePreview snapshot={edit.snapshot} fields={fields} date={date} refreshed={edit.refreshed} />
+            {draft.snapshot && isValid && (
+              <TransactionBalancePreview snapshot={draft.snapshot} fields={fields} date={date} refreshed={draft.refreshed} />
+            )}
+            {draft.creation && fieldsReady && (
+              <NewTransactionPreview snapshot={draft.creation} choose={draft.choose}
+                previewRef={draft.previewRef} refreshed={draft.refreshed} />
             )}
 
             {/* 내용 */}

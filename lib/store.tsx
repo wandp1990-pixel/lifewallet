@@ -8,6 +8,7 @@ import { applyBudgetChanges, type BudgetChange } from './budget'
 import type { Category, Asset, SavingsGoal, WishlistItem, Memo } from './types'
 
 interface StoreActions {
+  refreshAssets: () => Promise<void>
   transactionsChanged: (options?: { recurring?: boolean }) => void
   recurringChanged: () => void
 
@@ -95,6 +96,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }
 
   const actions: StoreActions = {
+    refreshAssets,
     transactionsChanged: options => {
       void refreshAssets()
       invalidate({ transactions: true, recurring: options?.recurring })
