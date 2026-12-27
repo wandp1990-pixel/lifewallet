@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {
-  newTransactionSnapshot, transactionBalanceChanges, transactionEditSnapshot,
+  newTransactionSnapshot, transactionBalanceChanges, transactionDeleteSnapshot, transactionEditSnapshot,
   transactionFields, validateFormTransaction,
 } from '../components/transaction/transactionFields'
 import { assetBalanceDelta } from '../lib/finance'
@@ -132,3 +132,31 @@ const excessive = { ...loan, amount: 60_000 }
 assert.equal(newTransactionSnapshot(excessive, onCutoff, payAccounts, { source: apply, target: apply })?.guard, null)
 assert.ok(newTransactionSnapshot(excessive, onCutoff, payAccounts, { source: apply, target: alreadyIncluded })?.guard)
 console.log('New transaction decisions, stale cutoffs, account previews and loan principal passed')
+
+// Deletion reverses only the stored effect, including on pre-checkpoint dates.
+// Keep source and destination in transaction order, regardless of store order.
+const reversed = (preview: ReturnType<typeof transactionDeleteSnapshot>) =>
+  preview.rows.map(row => [row.change, row.balance, row.included])
+const remittance = { ...paired, amount: 100_000, fee: 500 }
+const afterTransfer = [{ ...funded[0], balance: -500 }, { ...funded[1], balance: 200_000 }]
+const both = { ...remittance, balance_effects: { source: true, target: true } }
+const undo = transactionDeleteSnapshot(both, [...afterTransfer].reverse())
+assert.deepEqual(reversed(undo), [[100_500, 100_000, false], [-100_000, 100_000, false]])
+assert.deepEqual(undo.guard, { previous: both, expected_assets: afterTransfer })
+afterTransfer[0].balance = 0
+assert.equal(undo.guard?.expected_assets[0].balance, -500)
+assert.deepEqual(reversed(transactionDeleteSnapshot(remittance, funded)),
+  [[100_500, 200_500, false], [0, 100_000, true]])
+assert.deepEqual(reversed(transactionDeleteSnapshot({ ...remittance, balance_effects: undefined }, funded)),
+  [[0, 100_000, true], [0, 100_000, true]])
+assert.deepEqual(reversed(transactionDeleteSnapshot(applied, payAccounts)),
+  [[50_000, 150_000, false], [48_800, 98_800, false]])
+assert.deepEqual(reversed(transactionDeleteSnapshot({ ...previous, type: 'income', date: '2025-02-01' }, banks)),
+  [[-50_000, -50_000, false]])
+assert.equal(transactionDeleteSnapshot(both, funded.slice(1)).guard, null)
+assert.equal(transactionDeleteSnapshot({ ...previous, type: 'asset', content: '잔액 조정' }, funded).guard, null)
+assert.equal(transactionDeleteSnapshot({ ...previous, date: '2025-02-01' },
+  [{ ...banks[1], group_type: 'card', balance: -1 }]).guard, null)
+assert.equal(transactionDeleteSnapshot({ ...previous, date: '2025-02-01' },
+  [{ ...banks[1], balance: 100_000_000_000_000 }]).guard, null)
+console.log('Delete preview, transfer fees, loan principal, checkpoint exclusions and guard limits passed')

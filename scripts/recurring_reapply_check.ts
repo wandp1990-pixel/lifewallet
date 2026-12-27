@@ -43,8 +43,8 @@ async function main() {
   const manual = (id: string, date: string, key: string) => create(request('transactions', 'POST', {
     ...expense, date, recurring_id: id, month_start_day: 25,
   }, key))
-  const erase = (id: string, key: string) =>
-    remove(request(`transactions/${id}`, 'DELETE', undefined, key), context(id))
+  const erase = (id: string, key: string, body?: object) =>
+    remove(request(`transactions/${id}`, 'DELETE', body, key), context(id))
   async function restore(deletionKey: string) {
     const { rows } = await db.execute({
       sql: "SELECT id FROM ledger_audit WHERE entity='transaction' AND action='delete' AND request_id=?",
@@ -100,10 +100,18 @@ async function main() {
     }
 
     await check([first.id, latest.id], [jan, feb])
-    const deleteJan = () => erase(first.id, 'delete-jan')
+    // A stale preview must leave January claimed, even if the entry itself is unchanged.
+    const preview = (balance: number) => ({
+      previous: first,
+      expected_assets: [{ id: 'bank', name: 'bank', group_type: 'bank', balance_date: '', balance }],
+    })
+    const stale = await json(await erase(first.id, 'stale-jan', preview(900)), 400)
+    assert.equal(stale.error_detail.code, 'DELETE_CONFLICT')
+    await check([first.id, latest.id], [jan, feb])
+    const deleteJan = () => erase(first.id, 'delete-jan', preview(600))
     await failWrite('DELETE ON recurring_applications', deleteJan)
     await check([first.id, latest.id], [jan, feb])
-    await json(await deleteJan())
+    assert.equal((await json(await deleteJan())).recurring_released, true)
     await check([latest.id], [feb])
     await failWrite('INSERT ON transactions', () => home(a, jan))
     await check([latest.id], [feb])
@@ -112,7 +120,7 @@ async function main() {
     const replacement = (await json(await home(a, jan), 201)).transaction
     assert.notEqual(replacement.id, first.id)
     assert.equal((await json(await home(a, jan), 201)).transaction.id, replacement.id)
-    await json(await deleteJan())
+    assert.equal((await json(await deleteJan())).duplicate, true)
     await assert.rejects(restore('delete-jan'), LedgerError)
     await check([replacement.id, latest.id], [jan, feb])
 

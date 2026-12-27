@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { NextRequest } from 'next/server'
-import type { Transaction } from '../lib/types'
+import type { Asset, Transaction } from '../lib/types'
 
 async function main() {
   const dir = await mkdtemp(join(tmpdir(), 'lifewallet-transaction-review-'))
@@ -67,6 +67,16 @@ async function main() {
       INSERT INTO assets (id,group_type,name,balance,balance_date) VALUES ('bank','bank','Bank',500,'2025-01-03');
     `)
     const target = (tx: Transaction) => ({ params: Promise.resolve({ id: tx.id }) })
+    const { GET: listAssets } = await import('../app/api/assets/route')
+    async function snapshot(...ids: string[]) {
+      const assets: Asset[] = await (await listAssets(request('GET'))).json()
+      return ids.map(id => {
+        const { name, group_type, balance, balance_date } = assets.find(a => a.id === id)!
+        return { id, name, group_type, balance, balance_date }
+      })
+    }
+    const erasePreview = (previous: Transaction, expected_assets: unknown, key?: string) =>
+      DELETE(request('DELETE', { previous, expected_assets }, key), target(previous))
     async function posted(response: Response, status = 200): Promise<Transaction> {
       const tx = await response.json()
       assert.equal(response.status, status, JSON.stringify(tx))
@@ -126,7 +136,7 @@ async function main() {
     assert.deepEqual([await balance(), await bankBalance()], [860, 500])
     const later = await edit(corrected, { date: '2025-01-04' })
     assert.deepEqual([await balance(), await bankBalance()], [860, 620])
-    assert.equal((await DELETE(request('DELETE', { previous: later }), target(later))).status, 200)
+    assert.equal((await erasePreview(later, await snapshot('bank', 'cash'))).status, 200)
     assert.deepEqual([await balance(), await bankBalance()], [1000, 500])
 
     await db.execute("INSERT INTO assets (id,group_type,name,balance,balance_date) VALUES ('loan','loan','Loan',-200,'2025-01-03')")
@@ -143,6 +153,10 @@ async function main() {
     const reduced = await edit(payment, { date: payload.date, amount: 210 })
     assert.deepEqual(reduced.balance_effects, { cash: true, loan: true })
     assert.deepEqual([await balance(), await loanBalance()], [790, -10])
+    assert.equal((await erasePreview(reduced, await snapshot('loan', 'cash'))).status, 200)
+    assert.deepEqual([await balance(), await loanBalance()], [1000, -200])
+    const restoredLoan = await callWorkTool('get_balances', { as_of: payload.date, asset_id: 'loan' })
+    assert.equal(restoredLoan.balances[0].balance, -200)
     console.log('Checkpoint date edits, explicit effects, replays, account changes and MCP confirmation passed')
 
     // The transaction can be unchanged even though a checkpoint used by the preview has moved.
@@ -303,6 +317,72 @@ async function main() {
     assert.deepEqual(automatic.balance_effects, { dst: true })
     assert.deepEqual(await balances(), [790, 225])
     console.log('New entry checkpoint choices, wishlist and recurring rollback, balances and retries passed')
+
+    // A transfer with a fee affected only the source. Guard both accounts, even
+    // the one absorbed by the checkpoint, and compare by ID rather than position.
+    const [src, dst] = await snapshot('src', 'dst')
+    const beforeDelete = await state()
+    await fails(await DELETE(request('DELETE', { expected_assets: [src, dst] }), target(sent)))
+    for (const invalid of [
+      null, {}, [], [src], [dst, dst], [src, dst, dst], [src, { ...dst, id: 'cash' }],
+      [src, null], [src, { ...dst, balance: undefined }], [{ ...src, balance_date: '2025-02-29' }, dst],
+    ]) await fails(await erasePreview(sent, invalid))
+    for (const stale of [
+      [{ ...src, balance_date: dates.src }, dst], [src, { ...dst, balance: 999 }],
+      [{ ...src, name: 'Before' }, dst], [src, { ...dst, group_type: 'cash' }],
+    ]) await fails(await erasePreview(sent, stale), 'DELETE_CONFLICT')
+    assert.deepEqual(await state(), beforeDelete)
+    assert.deepEqual(await posted(await GET(request('GET'), target(sent))), sent)
+
+    // Reject the receipt after balance reversal, effect cleanup and audit. A retry
+    // with the same key must still succeed once, then replay without a second write.
+    const eraseSent = () => erasePreview(sent, [src, dst], 'erase-sent')
+    await db.execute("CREATE TRIGGER reject_receipt BEFORE INSERT ON ledger_requests BEGIN SELECT RAISE(ABORT, 'fixture'); END")
+    assert.equal((await eraseSent()).status, 500)
+    await db.execute('DROP TRIGGER reject_receipt')
+    assert.deepEqual(await state(), beforeDelete)
+    assert.deepEqual(await posted(await GET(request('GET'), target(sent))), sent)
+    await db.execute("UPDATE assets SET name='Other' WHERE id='bank'")
+    const removed = await (await eraseSent()).json()
+    assert.equal(removed.deleted, true)
+    assert.equal(removed.duplicate, false)
+    const afterDelete = await state()
+    assert.deepEqual(afterDelete.balances, [900, 225])
+    assert.deepEqual(await (await eraseSent()).json(), { ...removed, duplicate: true })
+    assert.equal((await erasePreview(sent, [src, dst])).status, 404)
+    assert.deepEqual(await state(), afterDelete)
+
+    // A second tab moved the payment, then an MCP balance reset absorbed it.
+    // Neither change can be acknowledged by resending the old confirmation.
+    async function conflict(previous: Transaction, expected: unknown) {
+      const before = await state()
+      const response = await erasePreview(previous, expected)
+      assert.equal(response.status, 400)
+      const { code, details } = (await response.json()).error_detail
+      assert.equal(code, 'DELETE_CONFLICT')
+      assert.deepEqual(await state(), before)
+      return details
+    }
+    const shifted = await edit(automatic, { asset_id: 'src', amount: 150 })
+    const fresh = await conflict(automatic, [dst])
+    assert.deepEqual(fresh, { transaction: shifted, assets: await snapshot('src') })
+    assert.deepEqual(await balances(), [750, 325])
+    await callWorkTool('set_asset_balance', {
+      request_id: 'reset-src', asset_id: 'src', balance: 750, as_of: payload.date,
+    })
+    const absorbed = await conflict(fresh.transaction, fresh.assets)
+    assert.deepEqual(absorbed.transaction, { ...shifted, balance_effects: { src: false } })
+    assert.deepEqual(absorbed.assets, await snapshot('src'))
+    assert.equal((await erasePreview(absorbed.transaction, absorbed.assets)).status, 200)
+    assert.deepEqual(await balances(), [750, 325])
+
+    const missingBank = await snapshot('bank')
+    await db.execute("DELETE FROM assets WHERE id='bank'")
+    const beforeMissing = await writes()
+    assert.equal((await erasePreview(moved, missingBank)).status, 404)
+    assert.deepEqual(await posted(await GET(request('GET'), target(moved))), moved)
+    assert.deepEqual(await writes(), beforeMissing)
+    console.log('Delete preview guards, reconfirmation, checkpoint effects, rollback and replay passed')
   } finally {
     db.close()
     await rm(dir, { recursive: true, force: true })

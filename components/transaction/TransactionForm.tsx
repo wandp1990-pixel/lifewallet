@@ -234,7 +234,7 @@ export default function TransactionForm({ mode, initial, transactionId, wishlist
   )
 
   return (
-    <div inert={busy} className="flex flex-col min-h-full">
+    <div inert={saving} className="flex flex-col min-h-full">
       {/* 헤더 */}
       <div className="sticky top-0 z-10 bg-[var(--color-surface)] border-b border-[var(--color-border)]">
         <div className="flex items-center justify-between px-4 py-3">

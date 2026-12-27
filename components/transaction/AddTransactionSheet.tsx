@@ -368,7 +368,7 @@ export default function AddTransactionSheet({ open, onClose, recurringList, mont
 
       {/* Sheet */}
       <div
-        inert={busy}
+        inert={saving}
         className="fixed inset-x-0 bottom-0 z-[60] flex touch-pan-y flex-col rounded-t-[18px] bg-[var(--color-surface)]"
         style={{
           height: '92%',

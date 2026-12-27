@@ -1,7 +1,7 @@
 import { useEffect, useRef, type RefObject } from 'react'
 import { formatBalance, formatNetFlow, todayStr } from '@/lib/utils'
 import type { Asset } from '@/lib/types'
-import type { CheckpointChoice, NewTransactionSnapshot } from './transactionFields'
+import type { CheckpointChoice, DeleteSnapshot, NewTransactionSnapshot } from './transactionFields'
 import { transactionBalanceChanges, type EditSnapshot, type TransactionFields } from './transactionFields'
 
 interface Props {
@@ -81,6 +81,34 @@ export function NewTransactionPreview({ snapshot, choose, previewRef, refreshed 
               <span className="text-[var(--color-text-sub)]">예상 {debt ? '부채' : '잔액'}</span>
               <span className="font-semibold tabular-nums">{formatBalance(balance)}원</span>
             </p>
+          )}
+        </div>
+      ))}
+    </div>
+  )
+}
+
+export function DeleteTransactionPreview({ rows }: Pick<DeleteSnapshot, 'rows'>) {
+  if (!rows.length) return null
+  return (
+    <div className="mt-3 rounded-xl bg-[var(--color-surface-sub)] px-3 text-[13px] text-[var(--color-text)]">
+      <p className="pt-2.5 font-semibold">삭제 후 예상 변동</p>
+      {rows.map(({ asset, debt, included, change, balance, error }) => (
+        <div key={asset.id} className="space-y-1 py-2.5 not-last:border-b not-last:border-[var(--color-border)]">
+          <div className="flex flex-wrap items-baseline justify-between gap-x-2">
+            <span className="min-w-0 font-medium">{asset.name}</span>
+            {!error && <span className="tabular-nums">{change ? formatNetFlow(change) : '변동 없음'}</span>}
+          </div>
+          {(asset.balance_date || included) && (
+            <p className="text-xs text-[var(--color-text)]/80">
+              {included ? `${asset.balance_date} 기준 잔액에 이미 포함` : `기준일 ${asset.balance_date}`}
+            </p>
+          )}
+          {error ? <p role="alert" className="text-[var(--color-expense-strong)]">{error}</p> : (
+            <div className="flex flex-wrap items-baseline justify-between gap-x-2">
+              <span className="text-[var(--color-text)]/80">예상 {debt ? '부채' : '잔액'}</span>
+              <span className="font-semibold tabular-nums">{formatBalance(balance)}원</span>
+            </div>
           )}
         </div>
       ))}

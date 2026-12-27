@@ -13,6 +13,7 @@ async function main() {
   const { POST, GET } = await import('../app/api/wishlist/route')
   const { PATCH, DELETE } = await import('../app/api/wishlist/[id]/route')
   const { POST: record } = await import('../app/api/transactions/route')
+  const { DELETE: eraseTransaction } = await import('../app/api/transactions/[id]/route')
   function request(method: string, body?: object, key?: string) {
     return new NextRequest('http://localhost/api/wishlist', {
       method,
@@ -111,14 +112,36 @@ async function main() {
 
     const second = await buy('fresh-form', reopened.revision)
     assert.equal(second.status, 201)
-    assert.notEqual((await second.json()).id, purchase.id)
+    const latest = await second.json()
+    assert.notEqual(latest.id, purchase.id)
     assert.equal((await (await undo()).json()).is_done, true)
     assert.deepEqual(await snapshot(), [true, 6, 2, 2000])
-    assert.equal((await remove(6, 'delete')).status, 200)
-    assert.equal((await remove(6, 'delete')).status, 200)
+
+    // Completion is independent: removing the expense must not reopen the item.
+    const erasePurchase = () => eraseTransaction(request('DELETE', {
+      previous: latest,
+      expected_assets: [{ id: 'a', name: 'a', group_type: 'bank', balance: 2000, balance_date: '' }],
+    }, 'erase-purchase'), { params: Promise.resolve({ id: latest.id }) })
+    assert.equal((await erasePurchase()).status, 200)
+    assert.deepEqual(await snapshot(), [true, 6, 1, 3500])
+    assert.equal((await db.execute('SELECT id FROM transactions')).rows[0].id, purchase.id)
+    await conflict(await buy('still-complete', 6))
+    assert.equal((await patch({ is_done: false, revision: 6 })).status, 200)
+    assert.deepEqual(await snapshot(), [false, 7, 1, 3500])
+    await conflict(await buy('stale-after-delete', 5))
+    const rebuy = () => buy('buy-again', 7)
+    const replacement = await rebuy()
+    assert.equal(replacement.status, 201)
+    const replacementId = (await replacement.json()).id
+    assert.notEqual(replacementId, latest.id)
+    assert.equal((await (await rebuy()).json()).id, replacementId)
+    assert.equal((await (await erasePurchase()).json()).duplicate, true)
+    assert.deepEqual(await snapshot(), [true, 8, 2, 2000])
+    assert.equal((await remove(8, 'delete')).status, 200)
+    assert.equal((await remove(8, 'delete')).status, 200)
     assert.equal((await create()).status, 404)
     assert.equal((await edit()).status, 404)
-    await conflict(await buy('deleted-wish', 6))
+    await conflict(await buy('deleted-wish', 8))
     assert.deepEqual(await snapshot(), [undefined, undefined, 2, 2000])
 
     // A legacy purchase without a revision still works on a never-changed item.

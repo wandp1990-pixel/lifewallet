@@ -115,3 +115,35 @@ export function transactionBalanceChanges(
     return { asset, debt, change: debt ? before - after : after - before }
   })
 }
+
+type DeleteAsset = Pick<Asset, 'id' | 'name' | 'group_type' | 'balance' | 'balance_date'>
+
+// Freeze only the accounts shown to the user. A refresh while the dialog is open
+// must not silently change the confirmation or the payload of a lost-response retry.
+export function transactionDeleteSnapshot(previous: Transaction, assets: DeleteAsset[]) {
+  if (previous.type === 'asset' && previous.content === '잔액 조정')
+    return { previous, rows: [], guard: null, error: '잔액 조정은 삭제할 수 없습니다. 자산에서 기준 잔액을 다시 설정해주세요.' }
+
+  const rows = []
+  for (const id of transactionAssetIds(previous)) {
+    const source = assets.find(a => a.id === id)
+    if (!source) return { previous, rows: [], guard: null, error: '연결된 계좌를 불러오지 못했습니다. 닫고 다시 시도해주세요.' }
+    const { name, group_type, balance, balance_date } = source
+    const asset = { id, name, group_type, balance, balance_date }
+    const included = !transactionAffectsBalance(previous, asset)
+    const delta = included ? 0 : -assetBalanceDelta(previous, id)
+    const next = balance + delta
+    const debt = isDebtAssetType(group_type)
+    const error = !Number.isSafeInteger(next) || Math.abs(next) > MAX_WON ? '삭제 후 잔액이 허용 범위를 벗어납니다.'
+      : debt && next > 0 ? '삭제하면 부채가 0원 미만이 되어 삭제할 수 없습니다.' : ''
+    rows.push({
+      asset, debt, included, error,
+      change: delta === 0 ? 0 : debt ? -delta : delta,
+      balance: debt ? Math.abs(next) : next,
+    })
+  }
+  const guard = rows.some(row => row.error) ? null : { previous, expected_assets: rows.map(row => row.asset) }
+  return { previous, rows, guard, error: '' }
+}
+
+export type DeleteSnapshot = ReturnType<typeof transactionDeleteSnapshot>
