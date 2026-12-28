@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { assetHistory } from '../lib/assetHistory'
+import { assetHistory, historyChange } from '../lib/assetHistory'
 import { formatBalance } from '../lib/utils'
 import type { Transaction } from '../lib/types'
 
@@ -30,4 +30,16 @@ const bank = assetHistory({ id: 'bank', balance: -1010, balance_date: '2026-01-0
 ])
 assert.equal(formatBalance(bank.rows[0].after), '-1,010')
 assert.equal(bank.baseline, -900)
+assert.equal(bank.checkpointBalance, -1010)
+assert.equal(bank.rows[0].separate, true)
+assert.equal(history.checkpointBalance, -1000)
+assert.ok(history.rows.every(row => !row.separate))
+const card = assetHistory({ id: 'card', balance: -12000, balance_date: '2026-01-02' }, [
+  { ...repayment, type: 'expense', amount: 2000, fee: 0, asset_id: 'card', from_asset_id: '', to_asset_id: '' },
+])
+assert.equal(card.checkpointBalance, -10000)
+assert.equal(historyChange(card.rows[0].delta, true), 2000)
+assert.equal(historyChange(card.rows[0].delta, false), -2000)
+assert.equal(historyChange(1000, true), -1000)
+assert.equal(assetHistory({ id: 'card', balance: 0, balance_date: '' }, []).checkpointBalance, null)
 console.log('Asset history checks passed')

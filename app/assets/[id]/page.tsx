@@ -2,13 +2,13 @@
 
 import { use, useEffect, useState } from 'react'
 import useSWR from 'swr'
-import { fetcher } from '@/lib/fetcher'
-import { assetHistory } from '@/lib/assetHistory'
+import { useLedgerRequest } from '@/lib/use-ledger-request'
+import { assetHistory, historyChange } from '@/lib/assetHistory'
 import { useRouter } from 'next/navigation'
 import { ChevronLeft, Pencil } from 'lucide-react'
 import { savingsDayLabel, savingsProgress } from '@/lib/savings'
 import { useStore } from '@/lib/store'
-import { formatAmount, formatBalance, formatDate } from '@/lib/utils'
+import { formatAmount, formatBalance, formatDate, formatNetFlow } from '@/lib/utils'
 import { assetBalanceDelta, estimateLoanPayoff, getDebtBalance, getLoanRepaymentPrincipal, isDebtAssetType } from '@/lib/finance'
 import AssetForm from '@/components/assets/AssetForm'
 import type { Asset, Transaction } from '@/lib/types'
@@ -29,12 +29,6 @@ function LoanDetail({ asset, transactions }: DetailProps) {
     monthlyPayment: asset.monthly_payment ?? 0,
     paymentDay: asset.payment_day ?? 0,
   })
-
-  const repayCut = asset.balance_date
-  const { rows, excluded, baseline } = assetHistory(asset, transactions)
-  const isRepayment = (tx: Transaction) => tx.type === 'loan_repayment' && tx.to_asset_id === asset.id
-  const repayRows = rows.filter(({ tx }) => isRepayment(tx))
-  const preRepays = excluded.filter(isRepayment)
 
   return (
     <div className="space-y-4">
@@ -105,67 +99,7 @@ function LoanDetail({ asset, transactions }: DetailProps) {
         </div>
       </div>
 
-      {/* 상환 내역 */}
-      <div className="bg-[var(--color-surface-sub)] rounded-2xl overflow-hidden">
-        <div className="px-4 py-3 border-b border-[var(--color-border)]">
-          <p className="text-sm font-semibold text-[var(--color-text)]">상환 내역</p>
-        </div>
-        {repayRows.length === 0 && preRepays.length === 0 ? (
-          <div className="px-4 py-6 text-center text-sm text-[var(--color-text-sub)]">
-            상환 내역이 없습니다
-          </div>
-        ) : (
-          <>
-            {repayRows.map(({ tx, after }) => (
-              <div key={tx.id} className="flex items-center justify-between gap-3 px-4 py-3 border-b border-[var(--color-border)]">
-                <div className="min-w-0">
-                  <p className="text-sm text-[var(--color-text-body)]">{tx.content || '대출 상환'}</p>
-                  <p className="text-xs text-[var(--color-text-sub)]">
-                    {formatDate(tx.date)}
-                    {tx.fee > 0 ? ` · 원금 ${formatAmount(getLoanRepaymentPrincipal(tx))}원 · 이자 ${formatAmount(tx.fee)}원` : ''}
-                  </p>
-                </div>
-                <div className="shrink-0 text-right">
-                  <span className="text-sm font-semibold text-[var(--color-expense)]">-{formatAmount(tx.amount)}원</span>
-                  <p className="text-xs text-[var(--color-text-sub)]">남은 잔액 {formatAmount(getDebtBalance(after))}원</p>
-                </div>
-              </div>
-            ))}
-
-            {/* 기준선 — 기준일 시점 남은 잔액 */}
-            {repayCut && (
-              <div className="flex items-center justify-between gap-3 px-4 py-3 bg-[var(--color-surface)]">
-                <div className="min-w-0">
-                  <p className="text-sm font-medium text-[var(--color-text)]">기준일 잔액</p>
-                  <p className="text-xs text-[var(--color-text-sub)]">기준일 {formatDate(repayCut)}</p>
-                </div>
-                <span className="shrink-0 text-sm font-semibold text-[var(--color-expense)]">{formatAmount(getDebtBalance(baseline))}원</span>
-              </div>
-            )}
-
-            {/* 기준 잔액에 포함된 상환 */}
-            {preRepays.length > 0 && (
-              <>
-                <div className="px-4 py-2 border-t border-[var(--color-border)] bg-[var(--color-surface-sub)]">
-                  <p className="text-xs text-[var(--color-text-sub)]">기준 잔액에 이미 포함된 상환</p>
-                </div>
-                {preRepays.map(tx => (
-                  <div key={tx.id} className="flex items-center justify-between gap-3 px-4 py-3 border-b border-[var(--color-border)] last:border-b-0 opacity-60">
-                    <div className="min-w-0">
-                      <p className="text-sm text-[var(--color-text-body)]">{tx.content || '대출 상환'}</p>
-                      <p className="text-xs text-[var(--color-text-sub)]">
-                        {formatDate(tx.date)}
-                        {tx.fee > 0 ? ` · 원금 ${formatAmount(getLoanRepaymentPrincipal(tx))}원 · 이자 ${formatAmount(tx.fee)}원` : ''}
-                      </p>
-                    </div>
-                    <span className="shrink-0 text-sm font-semibold text-[var(--color-expense)]">-{formatAmount(tx.amount)}원</span>
-                  </div>
-                ))}
-              </>
-            )}
-          </>
-        )}
-      </div>
+      <BalanceHistory asset={asset} transactions={transactions} />
     </div>
   )
 }
@@ -225,64 +159,81 @@ function SavingsDetail({ asset, transactions }: DetailProps) {
 }
 
 function BalanceHistory({ asset, transactions }: DetailProps) {
-  const isDebt = isDebtAssetType(asset.group_type)
-  // 헤더 잔액 표기와 동일 규칙(부채는 절댓값)으로 잔액을 표시.
-  const showBalance = (v: number) => formatBalance(isDebt ? getDebtBalance(v) : v)
+  const debt = isDebtAssetType(asset.group_type)
+  const loan = asset.group_type === 'loan'
+  const showBalance = (value: number) => formatBalance(debt ? getDebtBalance(value) : value)
+  // Rewind every movement, including loan draws, before filtering to repayments.
+  const { rows, excluded, baseline, checkpointBalance } = assetHistory(asset, transactions)
+  const visible = (tx: Transaction) => !loan || (tx.type === 'loan_repayment' && tx.to_asset_id === asset.id)
+  const applied = rows.filter(row => visible(row.tx))
+  const separate = applied.filter(row => row.separate)
+  const included = excluded.filter(visible)
+  const entry = loan ? '상환' : '거래'
 
-  const cut = asset.balance_date
-  const { rows: postRows, excluded: pre, baseline: baselineAmount } = assetHistory(asset, transactions)
-
-  const deltaSpan = (delta: number) => {
-    const sign = delta > 0 ? '+' : delta < 0 ? '-' : ''
-    const color = delta > 0 ? 'text-[var(--color-income)]' : delta < 0 ? 'text-[var(--color-expense)]' : 'text-[var(--color-text-sub)]'
-    return <span className={`text-sm font-semibold ${color}`}>{sign}{formatAmount(Math.abs(delta))}원</span>
+  function movement(tx: Transaction, after?: number) {
+    const delta = assetBalanceDelta(tx, asset.id)
+    const change = historyChange(delta, debt)
+    const color = loan || delta < 0 ? 'text-[var(--color-expense)]'
+      : delta > 0 ? 'text-[var(--color-income)]' : 'text-[var(--color-text-sub)]'
+    return (
+      <div key={tx.id} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-[var(--color-border)] px-4 py-3 last:border-b-0">
+        <div className="min-w-0 flex-1 basis-24">
+          <p className="truncate text-sm text-[var(--color-text-body)]">
+            {tx.content || (loan ? '대출 상환' : tx.type === 'asset' ? '잔액 조정' : tx.type)}
+          </p>
+          <p className="text-xs text-[var(--color-text-sub)]">{formatDate(tx.date)}</p>
+          {loan && tx.fee > 0 && <p className="text-xs text-[var(--color-text-body)]">
+            원금 {formatAmount(getLoanRepaymentPrincipal(tx))}원 · 이자 {formatAmount(tx.fee)}원
+          </p>}
+        </div>
+        <div className="ml-auto text-right tabular-nums">
+          <span className={`text-sm font-semibold ${color}`}>
+            {loan ? `상환 ${formatAmount(tx.amount)}원` : formatNetFlow(change)}
+          </span>
+          {after !== undefined && !(debt && after > 0) && (
+            <p className="text-xs text-[var(--color-text-body)]">
+              {debt ? '남은 부채' : '잔액'} {showBalance(after)}원
+            </p>
+          )}
+        </div>
+      </div>
+    )
   }
 
   return (
-    <div className="bg-[var(--color-surface-sub)] rounded-2xl overflow-hidden">
-      <div className="px-4 py-3 border-b border-[var(--color-border)]">
-        <p className="text-sm font-semibold text-[var(--color-text)]">잔액 변동 이력</p>
+    <div className="overflow-hidden rounded-2xl bg-[var(--color-surface-sub)]">
+      <div className="border-b border-[var(--color-border)] px-4 py-3">
+        <p className="text-sm font-semibold text-[var(--color-text)]">
+          {loan ? '상환 내역' : debt ? '부채 변동 이력' : '잔액 변동 이력'}
+        </p>
       </div>
-
-      {postRows.map(({ tx, delta, after }) => (
-        <div key={tx.id} className="flex items-center justify-between gap-3 px-4 py-3 border-b border-[var(--color-border)]">
-          <div className="min-w-0">
-            <p className="text-sm text-[var(--color-text-body)] truncate">{tx.content || (tx.type === 'asset' ? '잔액 조정' : tx.type)}</p>
-            <p className="text-xs text-[var(--color-text-sub)]">{formatDate(tx.date)}</p>
-          </div>
-          <div className="shrink-0 text-right">
-            {deltaSpan(delta)}
-            <p className="text-xs text-[var(--color-text-sub)]">잔액 {showBalance(after)}원</p>
-          </div>
+      {loan && !applied.length && !included.length && (
+        <p className="px-4 py-6 text-center text-sm text-[var(--color-text-sub)]">상환 내역이 없습니다</p>
+      )}
+      {applied.filter(row => !row.separate).map(({ tx, after }) => movement(tx, after))}
+      <div className="bg-[var(--color-surface)] px-4 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-x-3 text-sm font-semibold text-[var(--color-text)]">
+          <span>{checkpointBalance === null ? '초기 잔액' : '기준일 잔액'}</span>
+          <span className="tabular-nums">{showBalance(checkpointBalance ?? baseline)}원</span>
         </div>
-      ))}
-
-      {/* 기준선 행 — 시작점 */}
-      <div className="flex items-center justify-between gap-3 px-4 py-3 bg-[var(--color-surface)]">
-        <div className="min-w-0">
-          <p className="text-sm font-medium text-[var(--color-text)]">초기 잔액</p>
-          <p className="text-xs text-[var(--color-text-sub)]">
-            {cut ? `기준일 ${formatDate(cut)}` : '기준일 없음'}
-          </p>
-        </div>
-        <span className="shrink-0 text-sm font-semibold text-[var(--color-text)]">{showBalance(baselineAmount)}원</span>
+        <p className="mt-1 text-xs text-[var(--color-text-body)]">
+          {asset.balance_date ? formatDate(asset.balance_date) : '기준일 없음'}
+          {checkpointBalance !== null && baseline !== checkpointBalance && ` · 별도 반영 전 ${showBalance(baseline)}원`}
+        </p>
       </div>
-
-      {/* 기준 잔액에 포함된 거래 */}
-      {pre.length > 0 && (
+      {/* Dates before the cutoff do not have a reliable historical balance. */}
+      {separate.length > 0 && (
         <>
-          <div className="px-4 py-2 border-t border-[var(--color-border)] bg-[var(--color-surface-sub)]">
-            <p className="text-xs text-[var(--color-text-sub)]">기준 잔액에 이미 포함된 거래</p>
-          </div>
-          {pre.map(tx => (
-            <div key={tx.id} className="flex items-center justify-between gap-3 px-4 py-3 border-b border-[var(--color-border)] last:border-b-0 opacity-60">
-              <div className="min-w-0">
-                <p className="text-sm text-[var(--color-text-body)] truncate">{tx.content || (tx.type === 'asset' ? '잔액 조정' : tx.type)}</p>
-                <p className="text-xs text-[var(--color-text-sub)]">{formatDate(tx.date)}</p>
-              </div>
-              {deltaSpan(assetBalanceDelta(tx, asset.id))}
-            </div>
-          ))}
+          <p className="px-4 pt-3 text-xs font-medium text-[var(--color-text-body)]">기준일 잔액에 별도 반영한 {entry}</p>
+          {separate.map(({ tx }) => movement(tx))}
+        </>
+      )}
+      {included.length > 0 && (
+        <>
+          <p className="border-t border-[var(--color-border)] px-4 pt-3 text-xs font-medium text-[var(--color-text-body)]">
+            기준 잔액에 이미 포함된 {entry}
+          </p>
+          {included.map(tx => movement(tx))}
         </>
       )}
     </div>
@@ -292,15 +243,35 @@ function BalanceHistory({ asset, transactions }: DetailProps) {
 export default function AssetDetailPage({ params }: Props) {
   const { id } = use(params)
   const router = useRouter()
-  const { assets, ready } = useStore()
+  const { assets, ready, refreshAssets, recoverAsset } = useStore()
+  const request = useLedgerRequest()
   const [sheetOpen, setSheetOpen] = useState(false)
 
-  const asset = assets.find(a => a.id === id)
-  const shouldRedirectToAssets = ready && asset && !asset.track_detail
-  const { data: transactions, error, mutate } = useSWR<Transaction[]>(
-    ready && asset?.track_detail ? ['asset-history', id, asset.balance_date, asset.balance] : null,
-    () => fetcher<Transaction[]>(`/api/transactions?asset_id=${encodeURIComponent(id)}`),
+  const listed = assets.find(a => a.id === id)
+  const { data, error, mutate, isValidating } = useSWR<DetailProps>(
+    ready && listed?.track_detail ? ['asset-history', id] : null,
+    async () => {
+      const res = await request(`/api/assets/${encodeURIComponent(id)}`, { cache: 'no-store' })
+      if (res.status === 401 || res.status === 403) window.location.assign('/login')
+      const detail = await res.json()
+      if (!res.ok) {
+        if (res.status === 404) recoverAsset(id, res.status, detail?.error_detail)
+        throw new Error('자산 조회 실패')
+      }
+      if (detail?.asset?.id !== id || !Array.isArray(detail.transactions)) throw new Error('자산 응답 오류')
+      return detail
+    },
+    {
+      dedupingInterval: 0,
+      shouldRetryOnError: false,
+      onSuccess(detail) {
+        if (JSON.stringify(detail.asset) !== JSON.stringify(listed)) void refreshAssets()
+      },
+    },
   )
+  const asset = listed && (data?.asset ?? listed)
+  const transactions = data?.transactions
+  const shouldRedirectToAssets = ready && asset && !asset.track_detail
 
   useEffect(() => {
     if (shouldRedirectToAssets) {
@@ -349,6 +320,7 @@ export default function AssetDetailPage({ params }: Props) {
             </div>
             <button
               onClick={() => setSheetOpen(true)}
+              disabled={!data || !!error || isValidating}
               className="inline-flex h-11 w-11 items-center justify-center rounded-xl hover:bg-[var(--color-surface-sub)] transition-colors"
               aria-label="자산 수정"
             >

@@ -15,7 +15,7 @@ type MenuAction = 'edit' | 'toggle-included' | 'delete'
 
 export default function AssetsPage() {
   const router = useRouter()
-  const { assets, ready, updateAsset, transactionsChanged } = useStore()
+  const { assets, ready, updateAsset, recoverAsset } = useStore()
   const ledgerRequest = useLedgerRequest()
   const [sheetOpen, setSheetOpen] = useState(false)
   const [editing, setEditing] = useState<Asset | null>(null)
@@ -99,7 +99,7 @@ export default function AssetsPage() {
       })
       const updated = await res.json()
       if (!res.ok || updated?.id !== asset.id || updated.visible !== !asset.visible) {
-        if (updated?.error_detail?.code === 'CONFLICT' || res.status === 404) transactionsChanged()
+        recoverAsset(asset.id, res.status, updated?.error_detail)
         setMenuError(res.status < 500 && typeof updated?.error === 'string' ? updated.error : '집계 변경 결과를 확인하지 못했습니다. 다시 시도해주세요.')
         return
       }

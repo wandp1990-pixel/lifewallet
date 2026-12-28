@@ -5,11 +5,27 @@ import { isDebtAssetType } from '@/lib/finance'
 import { ownerApi, requestKey } from '@/lib/ledger-api'
 import { fail, koreaToday } from '@/lib/ledger-errors'
 import {
-  deleteAsset, ledgerWrite, onlyFields, requireRow, saveAsset, setCurrentAssetBalance, type LedgerTx,
+  deleteAsset, ledgerWrite, onlyFields, requireRow, saveAsset, setCurrentAssetBalance, withBalanceEffects,
+  withLedgerRead, type LedgerTx,
 } from '@/lib/ledger-service'
 import { assetResponse, readAssetInput } from '../asset-request'
 
 type Context = { params: Promise<{ id: string }> }
+
+// The balance, checkpoint and movements must all describe the same ledger
+// revision, even if another tab writes between the list and detail requests.
+async function handleGET(_: NextRequest, { params }: Context) {
+  const { id } = await params
+  const detail = await withLedgerRead(async tx => {
+    const asset = rowToAsset(await requireRow(tx, 'assets', id))
+    const { rows } = await tx.execute({
+      sql: 'SELECT * FROM transactions WHERE asset_id=? OR from_asset_id=? OR to_asset_id=? ORDER BY date DESC, created_at DESC, id DESC',
+      args: [id, id, id],
+    })
+    return { asset, transactions: await withBalanceEffects(rows, tx) }
+  })
+  return NextResponse.json(detail)
+}
 
 // 재시도 여부를 확인한 뒤 쓰기 트랜잭션 안에서만 비교한다.
 // 화면에 전달된 JSON과 같은 형태로 비교한다 (잔액이 0인 부채의 -0 포함).
@@ -54,5 +70,6 @@ async function handleDELETE(req: NextRequest, { params }: Context) {
   return NextResponse.json(result)
 }
 
+export const GET = ownerApi(handleGET)
 export const PATCH = ownerApi(handlePATCH)
 export const DELETE = ownerApi(handleDELETE)

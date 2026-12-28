@@ -185,6 +185,12 @@ async function main() {
     })
     assert.equal(crossOrigin.status, 403)
     const updatedAssets = await (await fetch(origin + '/api/assets', { headers: { cookie } })).json()
+    const historyUrl = origin + '/api/assets/' + bank
+    assert.equal((await fetch(historyUrl)).status, 401)
+    const history = await fetch(historyUrl, { headers: { cookie } })
+    assert.equal(history.status, 200)
+    assert.match(history.headers.get('cache-control') || '', /no-store/)
+    assert.deepEqual(await history.json(), { asset: updatedAssets[0], transactions: [edited] })
     const preview = transactionDeleteSnapshot(edited, updatedAssets)
     assert.ok(preview.guard)
     assert.deepEqual(preview.rows.map(r => [r.change, r.balance]), [[-2_700_000, 0]])
@@ -198,6 +204,9 @@ async function main() {
     assert.equal((await removed.json()).balances[0].balance, preview.rows[0].balance)
     assert.equal((await (await remove()).json()).duplicate, true)
     assert.equal((await (await fetch(origin + '/api/assets', { headers: { cookie } })).json())[0].balance, 0)
+    const cleared = await (await fetch(historyUrl, { headers: { cookie } })).json()
+    assert.equal(cleared.asset.balance, 0)
+    assert.deepEqual(cleared.transactions, [])
     assert.equal((await rpc('query_ledger', { from: yesterday, to: today })).totals.count, 0)
     assert.equal(
       (await db.execute({ sql: 'SELECT balance FROM assets WHERE id=?', args: [bank] })).rows[0]

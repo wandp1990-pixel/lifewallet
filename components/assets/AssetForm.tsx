@@ -130,7 +130,7 @@ interface Props {
 // The list and the edit sheet must describe the same permanent deletion and retry it safely.
 export function useAssetDelete(onDeleted?: () => void) {
   const request = useLedgerRequest()
-  const { deleteAsset, transactionsChanged } = useStore()
+  const { deleteAsset, recoverAsset } = useStore()
   const [target, setTarget] = useState<Asset | null>(null)
   const [deleting, setDeleting] = useState(false)
   const [error, setError] = useState('')
@@ -147,7 +147,7 @@ export function useAssetDelete(onDeleted?: () => void) {
       })
       const data = await res.json()
       if (!res.ok || data?.ok !== true || data.deleted_id !== target.id) {
-        if (data?.error_detail?.code === 'CONFLICT' || res.status === 404) transactionsChanged()
+        recoverAsset(target.id, res.status, data?.error_detail)
         setError(res.status < 500 && typeof data?.error === 'string' ? data.error : '삭제 결과를 확인하지 못했습니다. 다시 시도해주세요.')
         return
       }
@@ -170,7 +170,7 @@ export function useAssetDelete(onDeleted?: () => void) {
         title="자산을 삭제할까요?"
         description={target && (
           <>
-            &ldquo;{target.name}&rdquo;이 삭제됩니다. 기존 거래 내역은 유지되며 자산 연결은 해제됩니다. 연결된 반복 거래는 중지됩니다.
+            &ldquo;{target.name}&rdquo;을 삭제해도 과거 거래는 남습니다. 연결된 반복 거래는 중지되고, 카테고리 기본 계좌와 저축 목표의 연결은 해제됩니다.
             {error && <span role="alert" className="block mt-2 text-[var(--color-expense)]">{error}</span>}
           </>
         )}
@@ -185,7 +185,7 @@ export function useAssetDelete(onDeleted?: () => void) {
 
 export default function AssetForm({ open, onClose, editing }: Props) {
   const ledgerRequest = useLedgerRequest()
-  const { addAsset, updateAsset, assets, categories, transactionsChanged } = useStore()
+  const { addAsset, updateAsset, assets, categories, recoverAsset } = useStore()
   const assetCategories = categories.filter(c => c.type === 'asset' && c.visible)
   const [form, setForm] = useState<FormState>(editing ? assetToForm(editing) : DEFAULT_FORM)
   // 편집 중 목록이 새로고침돼도 저장과 삭제 모두 처음 본 값과 비교한다.
@@ -280,7 +280,7 @@ export default function AssetForm({ open, onClose, editing }: Props) {
       })
       const data = await res.json()
       if (!res.ok || !data?.id || (original && data.id !== original.id)) {
-        if (data?.error_detail?.code === 'CONFLICT' || res.status === 404) transactionsChanged()
+        if (original) recoverAsset(original.id, res.status, data?.error_detail)
         setError(res.status < 500 && typeof data?.error === 'string' ? data.error : '저장 결과를 확인하지 못했습니다. 다시 시도해주세요.')
         return
       }
@@ -399,7 +399,10 @@ export default function AssetForm({ open, onClose, editing }: Props) {
             onChange={e => set('balance_date', e.target.value)}
             className="tds-field"
           />
-          <p className="mt-1 text-[11px] text-[var(--color-text-sub)]">기준일 다음 날부터는 자동 반영됩니다. 기준일 당일과 이전 거래는 등록할 때 이미 포함된 금액인지 선택하세요.</p>
+          <p className="mt-1 text-[11px] text-[var(--color-text-sub)]">
+            {original ? '기준일만 바꾸면 현재 잔액은 유지됩니다. 잔액이나 기준일을 바꾸면 기준일 당일까지의 기존 거래는 기준 잔액에 포함됩니다.'
+              : '기준일 다음 날부터는 자동 반영됩니다. 기준일 당일과 이전 거래는 등록할 때 이미 포함된 금액인지 선택하세요.'}
+          </p>
         </div>
 
         {/* 대출 추가 필드 */}
