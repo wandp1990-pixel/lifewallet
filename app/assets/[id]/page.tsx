@@ -78,19 +78,22 @@ function LoanDetail({ asset, transactions }: DetailProps) {
               <span className="text-right font-medium text-[var(--color-text)]">{formatAmount(payoff.monthlyInterest)}원</span>
             </>
           )}
-          {asset.monthly_payment != null && asset.monthly_payment > 0 && (
+          {payoff.status === 'paid_off' ? (
+            <>
+              <span className="text-[var(--color-text-sub)]">상환 상태</span>
+              <span className="text-right font-semibold text-[var(--color-income-strong)]">완납</span>
+            </>
+          ) : asset.monthly_payment != null && asset.monthly_payment > 0 && (
             <>
               <span className="text-[var(--color-text-sub)]">예상 원금 상환</span>
               <span className={`text-right font-medium ${payoff.firstPrincipalPayment > 0 ? 'text-[var(--color-text)]' : 'text-[var(--color-expense)]'}`}>
                 {payoff.firstPrincipalPayment > 0 ? `${formatAmount(payoff.firstPrincipalPayment)}원` : '월 이자 이하'}
               </span>
               <span className="text-[var(--color-text-sub)]">예상 완납</span>
-              <span className={`text-right font-medium ${payoff.status === 'ok' || payoff.status === 'paid_off' ? 'text-[var(--color-text)]' : 'text-[var(--color-expense)]'}`}>
+              <span className={`text-right font-medium ${payoff.status === 'ok' ? 'text-[var(--color-text)]' : 'text-[var(--color-expense)]'}`}>
                 {payoff.status === 'ok'
                   ? `${payoff.estimatedPayoffDate} (${payoff.estimatedMonths}회)`
-                  : payoff.status === 'paid_off'
-                    ? '완납'
-                    : '계산 불가'}
+                  : '계산 불가'}
               </span>
             </>
           )}

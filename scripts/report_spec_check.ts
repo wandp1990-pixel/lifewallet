@@ -166,6 +166,16 @@ console.log('§7 연간 전망 대출상환')
   check('4월(과거·무거래)=실제 0', m(4) === 0, m(4))
 }
 
+// 이자만 낸 달에는 원금 완납을 새로 기록하지 않는다.
+{
+  const loan = asset({ id: 'paid', group_type: 'loan', balance: 0 })
+  const row = (amount: number) => buildMonthlyReport(baseInput({
+    assets: [loan], transactions: [tx({ type: 'loan_repayment', amount, fee: 500, to_asset_id: loan.id })],
+  })).debtStrategy.loans[0]
+  check('이자만 납부한 달은 완납 월로 표시하지 않음', row(500).paidOffThisMonth === false)
+  check('마지막 원금을 낸 달은 완납 월로 표시', row(1500).paidOffThisMonth === true)
+}
+
 // ════ AI 생성 결과 저장 전 검증 (lib/ai-report.ts validateGeneratedReport) ════
 console.log('AI 생성 결과 검증 게이트')
 {

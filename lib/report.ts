@@ -1153,7 +1153,7 @@ export function buildMonthlyReport(input: MonthlyReportInput): MonthlyReport {
       estimatedPayoffDate: payoff.estimatedPayoffDate,
       totalInterestEstimate: payoff.totalInterest,
       payoffStatus: payoff.status,
-      paidOffThisMonth: balanceValue <= 0 && paidThisMonth > 0,
+      paidOffThisMonth: balanceValue <= 0 && paidThisMonth > interestThisMonth,
       priority,
     }
   }).sort((a, b) => b.interestRate - a.interestRate || a.balance - b.balance)
