@@ -66,7 +66,7 @@ async function handlePOST(req: NextRequest) {
     }, fields)
   })
   if (body.recurring_id !== undefined && result.duplicate)
-    await checkRecurringReplay(result, body.recurring_id, recurringMonth(body.date, body.month_start_day))
+    await checkRecurringReplay(result, body.recurring_id, recurringMonth(body.date, body.month_start_day), body.month_start_day)
   return NextResponse.json(result.transaction, { status: 201 })
 }
 

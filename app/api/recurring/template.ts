@@ -8,9 +8,10 @@ import { generateId } from '@/lib/utils'
 import { checkTemplateRevision, requireRecurringDay, templateRevision } from './validation'
 
 export function rowToRecurring(row: Record<string, unknown>): RecurringTransaction {
-  const { months, ...template } = row
+  const { months, latest, ...template } = row
   return {
     ...template, enabled: Boolean(row.enabled),
+    last_applied_month: latest ?? row.last_applied_month,
     ...(typeof months === 'string' && { applied_months: months.split(',') }),
   } as RecurringTransaction
 }

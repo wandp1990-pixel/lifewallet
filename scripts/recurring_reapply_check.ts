@@ -16,7 +16,7 @@ async function main() {
   const { GET: templates, POST: createTemplate } = await import('../app/api/recurring/route')
   const { POST: apply } = await import('../app/api/recurring/[id]/apply/route')
   const { GET: transactions, POST: create } = await import('../app/api/transactions/route')
-  const { DELETE: remove } = await import('../app/api/transactions/[id]/route')
+  const { DELETE: remove, PATCH: edit } = await import('../app/api/transactions/[id]/route')
   const { GET: assets } = await import('../app/api/assets/route')
   const request = (path: string, method = 'GET', body?: object, key?: string) => new NextRequest(
     'http://localhost/api/' + path, {
@@ -153,6 +153,106 @@ async function main() {
     assert.equal((await home(a, dec, 'after-manual-restore')).status, 400)
     await check([next.id], [dec])
     console.log('Recurring deletion, reapplication, late retries, recovery and rollback passed')
+
+    // Switch cutoffs in both directions without rewriting historical dates.
+    const [beforeCutoff] = await json(await assets(request('assets')))
+    const c = (await json(await createTemplate(request('recurring', 'POST', { ...expense, day_of_month: 10 })), 201)).id
+    const applyMonth = (month: string, day: number, key?: string) =>
+      apply(request('recurring', 'POST', { month, month_start_day: day }, key), context(c))
+    const checkPeriods = async (day: number, months: string[]) => {
+      const list: RecurringTransaction[] = await json(await templates(request('recurring?month_start_day=' + day)))
+      const item = list.find(t => t.id === c)!
+      assert.deepEqual((item.applied_months ?? []).sort(), months)
+      assert.equal(item.last_applied_month, months.at(-1) ?? '')
+    }
+    const rejected = async (response: Response, code = 'ALREADY_APPLIED') =>
+      assert.equal((await json(response, 400)).error_detail.code, code)
+    const checkBalance = async (count: number) => {
+      const [bank] = await json(await assets(request('assets')))
+      assert.equal(bank.balance, beforeCutoff.balance - count * expense.amount)
+      const live = await db.execute({
+        sql: 'SELECT * FROM recurring_entries e JOIN transactions t ON t.id=e.transaction_id WHERE e.recurring_id=?',
+        args: [c],
+      })
+      assert.equal(live.rows.length, count)
+    }
+    await rejected(await templates(request('recurring?month_start_day=29')), 'INVALID_DATE')
+    await rejected(await applyMonth('0024-02', 1), 'INVALID_DATE')
+    const january = (await json(await applyMonth(dec, 25), 201)).transaction
+    assert.equal(january.date, '2024-01-10')
+    await checkPeriods(25, [dec])
+    await checkPeriods(1, [jan])
+    await rejected(await applyMonth(jan, 1))
+    await rejected(await create(request('transactions', 'POST', {
+      ...expense, date: '2024-01-31', recurring_id: c, month_start_day: 1,
+    }, 'same-active-period')))
+    await checkBalance(1)
+
+    // December is free under day 1, even though the old entry also carried a December label.
+    const december = (await json(await applyMonth(dec, 1), 201)).transaction
+    assert.equal(december.date, '2023-12-10')
+    for (const [day, expected] of [[25, january], [1, december]] as const) {
+      const replay = await json(await applyMonth(dec, day), 201)
+      assert.equal(replay.duplicate, true)
+      assert.equal(replay.transaction.id, expected.id)
+    }
+    await checkPeriods(1, [dec, jan])
+    await checkPeriods(25, ['2023-11', dec])
+    await checkBalance(2)
+    const move = (date: string, key: string) => edit(request('transactions', 'PATCH', {
+      previous: january, date, month_start_day: 1,
+    }, key), context(january.id))
+    await rejected(await move('2023-12-31', 'occupied-label'))
+    await json(await erase(december.id, 'delete-calendar'))
+    await checkPeriods(1, [jan])
+    await checkPeriods(25, [dec])
+    await restore('delete-calendar')
+    await checkPeriods(1, [dec, jan])
+    await checkBalance(2)
+    await json(await move('2024-02-01', 'move-calendar'))
+    await checkPeriods(1, [dec, feb])
+    await checkPeriods(25, ['2023-11', jan])
+    await checkBalance(2)
+    await json(await erase(january.id, 'delete-moved'))
+    await checkPeriods(1, [dec])
+    await checkPeriods(25, ['2023-11'])
+
+    // Two tabs see the same date in different months. A lost response replays the winner only.
+    const race = [() => applyMonth(feb, 1, 'tab-calendar'), () => applyMonth(jan, 25, 'tab-offset')]
+    const replies = await Promise.all(race.map(send => send()))
+    assert.deepEqual(replies.map(r => r.status).sort(), [201, 400])
+    await rejected(replies.find(r => !r.ok)!)
+    const winner = replies.findIndex(r => r.ok)
+    const saved = await json(replies[winner], 201)
+    assert.equal(saved.transaction.date, '2024-02-10')
+    assert.deepEqual(await json(await race[winner](), 201), { ...saved, duplicate: true })
+    await assert.rejects(restore('delete-moved'), { code: 'ALREADY_APPLIED' })
+    await checkBalance(2)
+    await checkPeriods(1, [dec, feb])
+    await checkPeriods(25, ['2023-11', jan])
+
+    // A legacy month marker with no transaction cannot be reassigned by guessing a date.
+    await db.execute({ sql: 'INSERT INTO recurring_applications VALUES (?,?)', args: [c, '2023-09'] })
+    await checkPeriods(25, ['2023-09', '2023-11', jan])
+    await checkPeriods(1, ['2023-09', dec, feb])
+    await rejected(await applyMonth('2023-09', 1))
+    await checkBalance(2)
+    // Without a stored cutoff recovery still must not duplicate the same calendar date.
+    await db.execute({ sql: 'UPDATE recurring_entries SET month_start_day=NULL WHERE transaction_id=?', args: [saved.transaction.id] })
+    await json(await erase(saved.transaction.id, 'delete-legacy'))
+    const otherDay = winner === 0 ? 25 : 1
+    const otherMonth = winner === 0 ? jan : feb
+    await json(await applyMonth(otherMonth, otherDay), 201)
+    await assert.rejects(restore('delete-legacy'), { code: 'ALREADY_APPLIED' })
+    await checkBalance(2)
+
+    // Keyless clients can submit distinct periods that happen to share one stored label.
+    const parallel = await Promise.all([applyMonth('2024-04', 1), applyMonth('2024-04', 25)])
+    const dates = await Promise.all(parallel.map(async response => (await json(response, 201)).transaction.date))
+    assert.deepEqual(dates, ['2024-04-10', '2024-05-10'])
+    await checkPeriods(1, ['2023-09', dec, feb, '2024-04', '2024-05'])
+    await checkBalance(4)
+    console.log('Recurring cutoff changes, shared labels, legacy claims and cross-cutoff races passed')
   } finally {
     db.close()
     await rm(dir, { recursive: true, force: true })
