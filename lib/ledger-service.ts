@@ -13,6 +13,7 @@ import {
 import type { Asset, Category, Transaction } from './types'
 import { ASSET_GROUP_ORDER } from './assetGroups'
 import { fail, ledgerDate, money, koreaToday } from './ledger-errors'
+import { MAX_WON } from './won-input'
 import { recurringMonth, requireMonthStartDay } from './recurring'
 
 type Data = Record<string, unknown>
@@ -233,6 +234,27 @@ async function affectedBalances(tx: LedgerTx, transactions: Transaction[]) {
   }
   return rows
 }
+
+// A later loan draw can mask a past overpayment. After posting both sides of
+// an edit, check only loans whose principal changed, from the first affected day.
+async function checkLoanHistory(tx: LedgerTx, assets: Asset[], old?: Transaction, next?: Transaction) {
+  for (const asset of assets) {
+    if (asset.group_type !== 'loan') continue
+    const movement = (entry?: Transaction) => {
+      if (!entry || !transactionAffectsBalance(entry, asset)) return null
+      const delta = assetBalanceDelta(entry, asset.id)
+      if (!delta) return null
+      return { delta, date: entry.date < asset.balance_date ? asset.balance_date : entry.date }
+    }
+    const before = movement(old)
+    const after = movement(next)
+    if (before?.delta === after?.delta && before?.date === after?.date) continue
+    const start = [before?.date, after?.date].filter((day): day is string => !!day).sort()[0]
+    if (start && start < koreaToday())
+      await checkDailyBalances(tx, asset.id, start, true, asset.balance, 'current')
+  }
+}
+
 export function transactionInput(data: Data): Transaction {
   onlyFields(data, transactionFields)
   const type = text(data, 'type', true)
@@ -455,6 +477,7 @@ export async function saveTransaction(
       Number((await requireRow(tx, 'assets', asset.id)).balance) > 0
     )
       fail('INVALID_BALANCE', '수정 후 부채가 양수가 될 수 없습니다.')
+  await checkLoanHistory(tx, balances, old, next)
   await audit(
     tx,
     requestId,
@@ -540,13 +563,15 @@ export async function deleteTransaction(tx: LedgerTx, requestId: string, old: Tr
     sql: 'DELETE FROM ledger_balance_effects WHERE transaction_id=?',
     args: [old.id],
   })
+  const balances = await affectedBalances(tx, [old])
+  await checkLoanHistory(tx, balances, old)
   const released = await syncRecurringEntry(tx, old.id, 'delete')
   await audit(tx, requestId, 'delete', 'transaction', old.id, old, null)
   return {
     deleted: true,
     ...(released && { recurring_released: true }),
     transaction: old,
-    balances: await affectedBalances(tx, [old]),
+    balances,
     recovery: 'ledger_audit.before_json',
   }
 }
@@ -717,29 +742,49 @@ export async function saveAsset(tx: LedgerTx, requestId: string, data: Data, id?
   await audit(tx, requestId, old ? 'update' : 'create', 'asset', next.id, old, next)
   return { asset: rowToAsset(next) }
 }
+
+async function checkDailyBalances(
+  tx: LedgerTx, id: string, asOf: string, debt: boolean, signed: number, basis: 'checkpoint' | 'current',
+) {
+  const later = await tx.execute({
+    sql: 'SELECT date,type,amount,fee,asset_id,from_asset_id,to_asset_id FROM transactions WHERE date>? AND (asset_id=? OR from_asset_id=? OR to_asset_id=?) ORDER BY date',
+    args: [asOf, id, id, id],
+  })
+  // Balances are queried at the end of each day. Net same-day entries first:
+  // their insertion order need not be the order in which they happened.
+  const daily = new Map<string, bigint>()
+  let anchor = BigInt(signed)
+  for (const row of later.rows) {
+    const day = String(row.date)
+    const delta = BigInt(assetBalanceDelta(row as unknown as Transaction, id))
+    daily.set(day, (daily.get(day) ?? BigInt(0)) + delta)
+    if (basis === 'current') anchor -= delta
+  }
+  const checkpoint = money(Number(anchor), 'checkpoint_balance', -MAX_WON)
+  if (debt && checkpoint > 0)
+    fail('INVALID_BALANCE', `${asOf} 기준으로 갚은 금액이 부채를 초과합니다. 날짜와 금액을 확인해주세요.`, { date: asOf })
+  let balance = checkpoint
+  for (const [day, delta] of daily) {
+    balance = money(balance + Number(delta), 'resulting_balance', -MAX_WON)
+    if (debt && balance > 0)
+      fail('INVALID_BALANCE', `${day} 기준으로 갚은 금액이 부채를 초과합니다. 날짜와 금액을 확인해주세요.`, { date: day })
+  }
+  return { checkpoint, balance }
+}
+
 export async function setBalance(
   tx: LedgerTx,
   requestId: string,
   id: string,
   value: unknown,
   date: unknown,
+  basis: 'checkpoint' | 'current' = 'checkpoint',
 ) {
   const old = await requireRow(tx, 'assets', id)
-  const asOf = ledgerDate(date, 'as_of')
+  const asOf = ledgerDate(date, basis === 'current' ? 'balance_date' : 'as_of')
   const debt = isDebtAssetType(old.group_type)
-  const reported = money(value, 'balance', debt ? 0 : -100_000_000_000_000)
-  const checkpoint = debt ? -reported : reported
-  const later = await tx.execute({
-    sql: 'SELECT * FROM transactions WHERE date>? AND (asset_id=? OR from_asset_id=? OR to_asset_id=?)',
-    args: [asOf, id, id, id],
-  })
-  const balance = later.rows.reduce(
-    (sum, row) => sum + assetBalanceDelta(row as unknown as Transaction, id),
-    checkpoint,
-  )
-  money(balance, 'resulting_balance', -100_000_000_000_000)
-  if (debt && balance > 0)
-    fail('INVALID_BALANCE', '기준일 이후 상환 원금이 설정한 부채를 초과합니다.')
+  const reported = money(value, 'balance', debt ? 0 : -MAX_WON)
+  const { checkpoint, balance } = await checkDailyBalances(tx, id, asOf, debt, debt ? -reported : reported, basis)
   await tx.execute({
     sql: 'UPDATE assets SET balance=?,balance_date=? WHERE id=?',
     args: [balance, asOf, id],
@@ -770,22 +815,7 @@ export async function setCurrentAssetBalance(
   value: unknown,
   date: unknown,
 ) {
-  const old = await requireRow(tx, 'assets', id)
-  const asOf = ledgerDate(date, 'balance_date')
-  const debt = isDebtAssetType(old.group_type)
-  const input = money(value, 'balance', debt ? 0 : -100_000_000_000_000)
-  const current = debt ? -input : input
-  const later = await tx.execute({
-    sql: 'SELECT * FROM transactions WHERE date>? AND (asset_id=? OR from_asset_id=? OR to_asset_id=?)',
-    args: [asOf, id, id, id],
-  })
-  const checkpoint = later.rows.reduce(
-    (sum, row) => sum - assetBalanceDelta(row as unknown as Transaction, id),
-    current,
-  )
-  if (debt && checkpoint > 0)
-    fail('INVALID_BALANCE', '현재 잔액과 기준일 이후 거래가 부채 규칙에 맞지 않습니다.')
-  return setBalance(tx, requestId, id, debt ? -checkpoint : checkpoint, asOf)
+  return setBalance(tx, requestId, id, value, date, 'current')
 }
 export function categoryRow(row: Row) {
   return {

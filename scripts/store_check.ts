@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { setTimeout as delay } from 'node:timers/promises'
-import { affectedLedgerQuery } from '../lib/ledger-cache'
+import { affectedLedgerQuery, isDeletedAsset } from '../lib/ledger-cache'
 import { formatNetFlow } from '../lib/utils'
 import { createStoreLoader, type StoreState } from '../lib/store-load'
 
@@ -15,6 +15,17 @@ async function main() {
   assert.ok(affectedLedgerQuery('/api/recurring', { recurring: true }))
   assert.ok(affectedLedgerQuery('/api/report?year=2025&month=1', {}))
   assert.equal(affectedLedgerQuery('/api/transactions?asset_id=bank', { recurring: true }), false)
+  const missing = { code: 'NOT_FOUND', details: { entity: 'assets', id: 'bank' } }
+  assert.ok(isDeletedAsset('bank', 404, missing))
+  assert.equal(isDeletedAsset('other', 404, missing), false)
+  assert.equal(isDeletedAsset('bank', 404), false)
+  assert.equal(isDeletedAsset('bank', 503, missing), false)
+  assert.equal(isDeletedAsset('bank', 404, { ...missing, details: { entity: 'transactions', id: 'bank' } }), false)
+  const deletion = { transactions: true, recurring: true, deletedAssetId: 'bank' }
+  assert.equal(affectedLedgerQuery(['asset-history', 'bank'], deletion), false)
+  for (const key of [['asset-history', 'other'], '/api/transactions', '/api/recurring']) {
+    assert.ok(affectedLedgerQuery(key, deletion))
+  }
 
   const calls: string[] = []
   const state: Partial<StoreState> = {}

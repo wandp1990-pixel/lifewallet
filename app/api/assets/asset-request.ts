@@ -19,6 +19,8 @@ export async function assetResponse(result: Record<string, unknown>, status = 20
 
   // 첫 응답이 유실된 사이에 새 거래가 반영됐을 수 있다.
   const row = (await db.execute({ sql: 'SELECT * FROM assets WHERE id=?', args: [asset.id] })).rows[0]
-  if (!row) fail('NOT_FOUND', '저장한 자산이 삭제됐습니다. 자산 목록을 다시 확인해주세요.')
+  if (!row) fail('NOT_FOUND', '저장한 자산이 삭제됐습니다. 자산 목록을 다시 확인해주세요.', {
+    entity: 'assets', id: asset.id,
+  })
   return NextResponse.json(rowToAsset(row), { status })
 }

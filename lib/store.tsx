@@ -2,7 +2,7 @@
 
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
 import { useSWRConfig } from 'swr'
-import { affectedLedgerQuery, type LedgerChange } from './ledger-cache'
+import { affectedLedgerQuery, isDeletedAsset, type AssetFailure, type LedgerChange } from './ledger-cache'
 import { createStoreLoader, type StoreKey, type StoreState } from './store-load'
 import { applyBudgetChanges, type BudgetChange } from './budget'
 import type { Category, Asset, SavingsGoal, WishlistItem, Memo } from './types'
@@ -15,6 +15,7 @@ interface StoreActions {
   addAsset: (a: Asset) => void
   updateAsset: (a: Asset) => void
   deleteAsset: (id: string) => void
+  recoverAsset: (id: string, status: number, error?: AssetFailure) => void
   reorderAssets: (assets: Asset[]) => void
 
   addCategory: (c: Category) => void
@@ -86,6 +87,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   function invalidate(impact: LedgerChange) {
     // Clearing a cached result also cancels deduplication of a pre-save read.
     // Only mounted queries refetch now. Others load on their next visit.
+    // The deleted account cannot be refetched. The other side of a transfer can.
+    if (impact.deletedAssetId)
+      void mutate(['asset-history', impact.deletedAssetId], undefined, { revalidate: false })
     void mutate(key => affectedLedgerQuery(key, impact), undefined, { revalidate: true })
   }
 
@@ -105,12 +109,21 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
     addAsset: (a) => change(['assets'], s => ({ ...s, assets: [...s.assets, a] })),
     updateAsset: (a) => change(['assets'], s => ({ ...s, assets: s.assets.map(x => x.id === a.id ? a : x) }), { transactions: true }),
+    recoverAsset: (id, status, error) => {
+      // A confirmed remote deletion also invalidates recurring entries and
+      // clears references. An unrelated 404 must never detach a local asset.
+      if (isDeletedAsset(id, status, error)) {
+        actions.deleteAsset(id)
+      } else if (status === 400 && error?.code === 'CONFLICT') {
+        actions.transactionsChanged()
+      }
+    },
     deleteAsset: (id) => change(['assets', 'categories', 'savingsGoals'], s => ({
       ...s,
       assets: s.assets.filter(x => x.id !== id),
       categories: s.categories.map(c => c.default_asset_id === id ? { ...c, default_asset_id: '' } : c),
       savingsGoals: s.savingsGoals.map(g => g.asset_id === id ? { ...g, asset_id: '' } : g),
-    }), { transactions: true, recurring: true }),
+    }), { transactions: true, recurring: true, deletedAssetId: id }),
     reorderAssets: (assets) => change(['assets'], s => ({ ...s, assets })),
 
     addCategory: (c) => change(['categories'], s => ({ ...s, categories: [...s.categories, c] })),

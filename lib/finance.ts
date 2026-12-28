@@ -211,8 +211,8 @@ export function estimateLoanPayoff({
     }
   }
 
-  const firstPrincipalPayment = Math.min(monthlyPayment - monthlyInterest, debtBalance)
-  if (monthlyPayment - monthlyInterest <= 0) {
+  const firstPrincipalPayment = Math.max(0, Math.min(monthlyPayment - monthlyInterest, debtBalance))
+  if (firstPrincipalPayment === 0) {
     return {
       balance: debtBalance,
       monthlyInterest,
