@@ -8,7 +8,7 @@ async function main() {
   assert.deepEqual([-1000, 0, 1000].map(formatNetFlow), ['-1,000원', '0원', '+1,000원'])
   const affected = (key: unknown) => affectedLedgerQuery(key, { transactions: true })
   for (const key of ['/api/transactions?from=2025-01-01&to=2025-12-31', '/api/transactions/detail',
-    '/api/report?year=2025&month=1', ['asset-history', 'bank', '', 0]]) assert.ok(affected(key))
+    '/api/summary?year=2025&month=1&asset_id=bank', '/api/report?year=2025&month=1', ['asset-history', 'bank', '', 0]]) assert.ok(affected(key))
   for (const key of ['/api/recurring', '/api/report/ai?year=2025&month=1', '/api/memos', undefined, ['other']]) {
     assert.equal(affected(key), false)
   }

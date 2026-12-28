@@ -27,13 +27,15 @@ async function main() {
   const fetch = globalThis.fetch
   let text = 'too short'
   let prompt = ''
+  let instructions = ''
   let calls = 0
   try {
     globalThis.fetch = async () => { throw new Error('Network disabled') }
     Object.defineProperty(GoogleGenerativeAI.prototype, 'getGenerativeModel', {
       configurable: true,
-      value: () => ({
+      value: ({ systemInstruction }: { systemInstruction: string }) => ({
         generateContentStream(input: string) {
+          instructions = systemInstruction
           prompt = input
           calls++
           return { stream: (async function* () {
@@ -68,6 +70,9 @@ async function main() {
     assert.ok(events.some(event => event.reset))
     assert.ok(events.at(-1).error)
     assert.ok(prompt.endsWith(JSON.stringify(monthly)))
+    assert.match(instructions, /expense \+ loanRepayment \+ transferFees/)
+    assert.match(instructions, /monthlyInterestEstimate/)
+    assert.match(instructions, /산출 불가/)
     assert.deepEqual(await read(), manual)
     text = '합성 데이터 테스트\n'.repeat(30)
     await db.execute(`CREATE TRIGGER reject_save BEFORE INSERT ON ai_reports

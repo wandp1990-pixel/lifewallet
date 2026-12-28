@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect, useMemo } from 'react'
+import { useState, useMemo } from 'react'
 import useSWR from 'swr'
 import { ChevronLeft, ChevronRight, ArrowUpDown, Repeat, Search, Plus } from 'lucide-react'
 import { useStore } from '@/lib/store'
@@ -9,7 +9,8 @@ import { categoryBreakdown } from '@/lib/statistics'
 import { ledgerList, type FilterType, type SortType } from '@/lib/ledger-list'
 import type { Transaction, RecurringTransaction, Memo } from '@/lib/types'
 import { formatRecurringSchedule, formatAmount, todayStr } from '@/lib/utils'
-import { getDateInDisplayMonth, getCurrentDisplayMonth, getMonthStartDay, getMonthRange, MONTH_START_KEY } from '@/lib/monthStart'
+import { getDateInDisplayMonth, getCurrentDisplayMonth, getMonthRange } from '@/lib/monthStart'
+import { useLedgerMonth } from '@/lib/use-ledger-month'
 import { fetcher } from '@/lib/fetcher'
 import { isRecurringApplied, recurringAssetLabel } from '@/lib/recurring'
 import ListTab from '@/components/ledger/ListTab'
@@ -44,10 +45,7 @@ export default function LedgerPage() {
   const { categories, assets, memos, transactionsChanged } = useStore()
   const ledgerRequest = useLedgerRequest()
 
-  const now = new Date()
-  const [year, setYear] = useState(now.getFullYear())
-  const [month, setMonth] = useState(now.getMonth() + 1)
-  const [monthStartDay, setMonthStartDay] = useState<number | null>(null)
+  const { year, month, monthStartDay, setYear, setMonth, yearlyYear, setYearlyYear } = useLedgerMonth()
   const [view, setView] = useState<ViewType>('list')
   const [filter, setFilter] = useState<FilterType>('all')
   const [search, setSearch] = useState('')
@@ -67,37 +65,6 @@ export default function LedgerPage() {
   const [editingMemo, setEditingMemo] = useState<Memo | null>(null)
   const [detailMemoId, setDetailMemoId] = useState<string | null>(null)
   const detailMemo = memos.find(memo => memo.id === detailMemoId) ?? null
-
-  // 월별 탭 전용: 연도 단위 탐색 + 연간 거래 데이터
-  const [yearlyYear, setYearlyYear] = useState(now.getFullYear())
-
-  useEffect(() => {
-    const startDay = getMonthStartDay()
-    const displayMonth = getCurrentDisplayMonth(startDay)
-    setMonthStartDay(startDay)
-    setYear(displayMonth.year)
-    setMonth(displayMonth.month)
-    setYearlyYear(displayMonth.year)
-  }, [])
-
-  useEffect(() => {
-    function onStorage(event: StorageEvent) {
-      if (event.key !== MONTH_START_KEY && event.key !== null) return
-      if (monthStartDay === null) return
-      const day = getMonthStartDay()
-      if (day === monthStartDay) return
-      const previous = getCurrentDisplayMonth(monthStartDay)
-      if (year === previous.year && month === previous.month) {
-        const current = getCurrentDisplayMonth(day)
-        setYear(current.year)
-        setMonth(current.month)
-        if (yearlyYear === previous.year) setYearlyYear(current.year)
-      }
-      setMonthStartDay(day)
-    }
-    window.addEventListener('storage', onStorage)
-    return () => window.removeEventListener('storage', onStorage)
-  }, [monthStartDay, year, month, yearlyYear])
 
   const txUrl = useMemo(() => {
     if (monthStartDay === null) return null

@@ -23,3 +23,21 @@ export function transactionRange(params: URLSearchParams) {
     fail('INVALID_DATE', '월 시작일은 1일부터 28일 사이여야 합니다.')
   return getMonthRange(Number(year), Number(month), Number(day ?? 1))
 }
+
+// Use the same inclusive dates and both transfer endpoints for rows and totals.
+export function transactionFilter(params: URLSearchParams) {
+  const range = transactionRange(params)
+  const assetId = params.get('asset_id')
+  const conditions: string[] = []
+  const args: string[] = []
+  if (assetId !== null) {
+    if (!assetId.trim()) fail('INVALID_INPUT', '자산을 확인해주세요.')
+    conditions.push('(asset_id=? OR from_asset_id=? OR to_asset_id=?)')
+    args.push(assetId, assetId, assetId)
+  }
+  if (range) {
+    conditions.push('date BETWEEN ? AND ?')
+    args.push(range.from, range.to)
+  }
+  return { range, where: conditions.length ? ' WHERE ' + conditions.join(' AND ') : '', args }
+}

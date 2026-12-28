@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect, useMemo } from 'react'
+import { useState, useMemo } from 'react'
 import useSWR from 'swr'
 import Link from 'next/link'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
@@ -13,7 +13,7 @@ import { categoryColor } from '@/lib/colors'
 import { formatAmount } from '@/lib/utils'
 import CatIcon from '@/components/ui/CatIcon'
 import BudgetTodayMarker from '@/components/ui/BudgetTodayMarker'
-import { getCurrentDisplayMonth, getMonthStartDay } from '@/lib/monthStart'
+import { useLedgerMonth } from '@/lib/use-ledger-month'
 import { fetcher } from '@/lib/fetcher'
 
 type StatView = 'category' | 'budget' | 'content'
@@ -27,22 +27,11 @@ const VIEW_LABELS: Record<StatView, string> = {
 export default function StatisticsView() {
   const { categories, budgets, ready, failedLoads } = useStore()
 
-  const now = new Date()
-  const [year, setYear] = useState(now.getFullYear())
-  const [month, setMonth] = useState(now.getMonth() + 1)
-  const [monthStartDay, setMonthStartDay] = useState<number | null>(null)
+  const { year, month, monthStartDay, setYear, setMonth } = useLedgerMonth()
   const [view, setView] = useState<StatView>('category')
   const [categoryType, setCategoryType] = useState<StatType>('expense')
   const [contentType, setContentType] = useState<StatType>('expense')
   const [contentPeriod, setContentPeriod] = useState<ContentPeriod>('month')
-
-  useEffect(() => {
-    const startDay = getMonthStartDay()
-    const displayMonth = getCurrentDisplayMonth(startDay)
-    setMonthStartDay(startDay)
-    setYear(displayMonth.year)
-    setMonth(displayMonth.month)
-  }, [])
 
   const showYear = view === 'content' && contentPeriod === 'year'
   function navigate(delta: -1 | 1) {
@@ -58,7 +47,9 @@ export default function StatisticsView() {
   const range = useMemo(() => statisticsPeriod(year, month, monthStartDay ?? 1, showYear),
     [year, month, monthStartDay, showYear])
   const url = monthStartDay === null ? null : `/api/transactions?from=${range.from}&to=${range.to}`
-  const { data, error, isLoading, mutate } = useSWR<Transaction[]>(url, fetcher)
+  const { data, error, isLoading, mutate } = useSWR<Transaction[]>(url, fetcher, {
+    revalidateOnFocus: true, dedupingInterval: 0,
+  })
   const category = useMemo(() => categoryBreakdown(data ?? [], categories, view === 'budget' ? 'expense' : categoryType),
     [data, categories, categoryType, view])
   const content = useMemo(() => contentBreakdown(view === 'content' ? data ?? [] : [], contentType, contentPeriod, range),

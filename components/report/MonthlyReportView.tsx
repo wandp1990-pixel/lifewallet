@@ -1,15 +1,15 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
+import { useState } from 'react'
 import type { ReactNode } from 'react'
 import useSWR from 'swr'
 import { AlertTriangle, ChevronDown, ChevronLeft, ChevronRight, CircleDollarSign, Landmark, PieChart as PieChartIcon, PiggyBank, Scale, Sparkles, Target, WalletCards } from 'lucide-react'
 import { PieChart, Pie, Cell, ResponsiveContainer, ComposedChart, Area, Bar, XAxis, YAxis, Tooltip, CartesianGrid } from 'recharts'
 import { savingsProgress } from '@/lib/savings'
 import { fetcher } from '@/lib/fetcher'
-import { getCurrentDisplayMonth, getMonthStartDay } from '@/lib/monthStart'
+import { useLedgerMonth } from '@/lib/use-ledger-month'
 import type { MonthlyReport } from '@/lib/report'
-import { cn, formatAmount } from '@/lib/utils'
+import { cn, formatAmount, formatBalance } from '@/lib/utils'
 import { ESSENTIALITY_COLOR } from '@/lib/colors'
 import CatIcon from '@/components/ui/CatIcon'
 import AiAnalysis from '@/components/report/AiAnalysis'
@@ -19,7 +19,12 @@ function moveMonth(year: number, month: number, delta: -1 | 1) {
   return month === 12 ? { year: year + 1, month: 1 } : { year, month: month + 1 }
 }
 
-function formatSignedAmount(amount: number) {
+function balanceText(value: number | null) {
+  return value === null ? '산출 불가' : `${formatBalance(value)}원`
+}
+
+function formatSignedAmount(amount: number | null) {
+  if (amount === null) return '산출 불가'
   const sign = amount > 0 ? '+' : amount < 0 ? '-' : ''
   return `${sign}${formatAmount(amount)}원`
 }
@@ -35,8 +40,8 @@ function formatSignedPercent(value: number | null, digits = 0) {
   return `${sign}${value.toFixed(digits)}%`
 }
 
-function toneClass(value: number, positiveGood = true) {
-  if (value === 0) return 'text-[var(--color-text)]'
+function toneClass(value: number | null, positiveGood = true) {
+  if (value === null || value === 0) return 'text-[var(--color-text)]'
   const good = positiveGood ? value > 0 : value < 0
   return good ? 'text-[var(--color-income)]' : 'text-[var(--color-expense)]'
 }
@@ -49,6 +54,7 @@ function priorityLabel(priority: MonthlyReport['debtStrategy']['loans'][number][
 }
 
 function payoffLabel(loan: MonthlyReport['debtStrategy']['loans'][number]) {
+  if (loan.payoffStatus === 'unknown') return '산출 불가'
   if (loan.payoffStatus === 'paid_off') return loan.paidOffThisMonth ? '이번 달 완납' : '완납 완료'
   if (loan.payoffStatus === 'ok') return `${loan.estimatedPayoffDate} (${loan.estimatedPayoffMonths}회)`
   if (loan.payoffStatus === 'payment_too_low') return '월 상환액 부족'
@@ -56,33 +62,19 @@ function payoffLabel(loan: MonthlyReport['debtStrategy']['loans'][number]) {
 }
 
 export default function MonthlyReportView() {
-  const [year, setYear] = useState<number | null>(null)
-  const [month, setMonth] = useState<number | null>(null)
-  const [monthStartDay, setMonthStartDay] = useState<number | null>(null)
-
-  useEffect(() => {
-    const startDay = getMonthStartDay()
-    const displayMonth = getCurrentDisplayMonth(startDay)
-    setYear(displayMonth.year)
-    setMonth(displayMonth.month)
-    setMonthStartDay(startDay)
-  }, [])
-
-  const url = useMemo(() => {
-    if (year === null || month === null || monthStartDay === null) return null
-    return `/api/report?year=${year}&month=${month}&monthStartDay=${monthStartDay}`
-  }, [year, month, monthStartDay])
-
-  const { data: report, error, isLoading, mutate } = useSWR<MonthlyReport>(url, fetcher)
+  const { year, month, monthStartDay, setYear, setMonth } = useLedgerMonth()
+  const url = monthStartDay === null ? null : `/api/report?year=${year}&month=${month}&monthStartDay=${monthStartDay}`
+  const { data: report, error, isLoading, mutate } = useSWR<MonthlyReport>(url, fetcher, {
+    revalidateOnFocus: true, dedupingInterval: 0,
+  })
 
   function changeMonth(delta: -1 | 1) {
-    if (year === null || month === null) return
     const next = moveMonth(year, month, delta)
     setYear(next.year)
     setMonth(next.month)
   }
 
-  if (year === null || month === null || monthStartDay === null) return null
+  if (monthStartDay === null) return null
 
   return (
     <div className="min-h-full bg-[var(--color-surface)]">
@@ -310,15 +302,20 @@ function KeyInsights({ report }: { report: MonthlyReport }) {
 }
 
 function Summary({ report }: { report: MonthlyReport }) {
+  const { loanRepayment, loanPrincipal, loanInterest, transferFees } = report.summary
+  const extras = [
+    loanRepayment > 0 && `대출 상환 ${formatAmount(loanRepayment)}원 (원금 ${formatAmount(loanPrincipal)}원, 이자 ${formatAmount(loanInterest)}원)`,
+    transferFees > 0 && `이체 수수료 ${formatAmount(transferFees)}원`,
+  ].filter(Boolean).join(' · ')
   const items = [
     { label: '총 수입', value: `${formatAmount(report.summary.income)}원`, sub: `전월 ${formatPercent(report.summary.incomeChangeRate)} · 3개월 평균 ${formatSignedPercent(report.summary.incomeVs3mRate)}`, icon: CircleDollarSign, color: 'text-[var(--color-income)]' },
     { label: '소비 지출', value: `${formatAmount(report.summary.expense)}원`, sub: `전월 ${formatPercent(report.summary.expenseChangeRate)} · 3개월 평균 ${formatSignedPercent(report.summary.expenseVs3mRate)}`, icon: WalletCards, color: 'text-[var(--color-expense)]' },
-    { label: '총 지출', value: `${formatAmount(report.summary.outflow)}원`, sub: `대출 상환 ${formatAmount(report.summary.loanRepayment)}원 포함`, icon: Landmark, color: 'text-[var(--color-text)]' },
-    { label: '잔액 / 저축률', value: formatSignedAmount(report.summary.balance), sub: formatPercent(report.summary.savingsRate), icon: PiggyBank, color: toneClass(report.summary.balance) },
+    { label: '총 지출', value: `${formatAmount(report.summary.outflow)}원`, sub: extras ? `${extras} 포함` : '소비 지출 합계', icon: Landmark, color: 'text-[var(--color-text)]' },
+    { label: '월 수지 / 저축률', value: formatSignedAmount(report.summary.balance), sub: formatPercent(report.summary.savingsRate), icon: PiggyBank, color: toneClass(report.summary.balance) },
     {
       label: '순자산',
       value: formatSignedAmount(report.summary.netWorth),
-      sub: `자산 ${formatAmount(report.summary.totalAssets)}원 − 부채 ${formatAmount(report.summary.totalDebt)}원 · 월 변동 ${formatSignedAmount(report.summary.netWorthChange)}`,
+      sub: `자산 ${balanceText(report.summary.totalAssets)} · 부채 ${balanceText(report.summary.totalDebt)} · 월 변동 ${formatSignedAmount(report.summary.netWorthChange)}`,
       icon: Scale,
       color: toneClass(report.summary.netWorth),
     },
@@ -336,16 +333,17 @@ function Summary({ report }: { report: MonthlyReport }) {
                 <Icon size={18} className={cn('shrink-0', item.color)} />
               </div>
               <p className={cn('mt-3 break-words text-[19px] font-bold leading-tight tabular-nums md:text-[24px]', item.color)}>{item.value}</p>
-              <p className="mt-1 text-[12px] text-[var(--color-text-sub)]">{item.sub}</p>
+              <p className="mt-1 break-keep text-[12px] text-[var(--color-text-sub)]">{item.sub}</p>
             </div>
           )
         })}
       </div>
-      {/* 시점 잔액 복원 불확실 캐비엇 — 잔액 기준일(balance_date)이 보고 월 이후인 자산이 있으면 표시. lib/report.ts pointInTimeUncertain */}
       {report.summary.pointInTimeUncertain ? (
         <p className="break-words text-[12px] leading-snug text-[var(--color-text-sub)]">
-          ⚠️ 잔액 기준일이 이 달 이후인 자산이 있어, 자산·부채·순자산의 시점 잔액 복원이 정확하지 않을 수 있습니다.
+          월말보다 잔액 기준일이 늦은 계좌가 있어 해당 잔액과 관련 지표를 계산할 수 없습니다.
         </p>
+      ) : report.summary.netWorthChange === null ? (
+        <p className="text-[12px] text-[var(--color-text-sub)]">전월 말 잔액을 확인할 수 없어 순자산 변동을 계산할 수 없습니다.</p>
       ) : null}
     </div>
   )
@@ -441,7 +439,7 @@ function EssentialityBreakdown({ report }: { report: MonthlyReport }) {
               )
             })}
             <p className="text-[11px] leading-snug text-[var(--color-text-sub)]">
-              저축은 잔액(수입−지출) 기준입니다. 카테고리별 필수성은 카테고리 관리에서 조정할 수 있습니다.
+              저축률은 저축 추적 계좌의 순증감액을 수입으로 나눠 계산합니다. 잔액 조정은 제외합니다.
             </p>
           </div>
         </div>
@@ -572,12 +570,12 @@ function DebtStrategy({ report }: { report: MonthlyReport }) {
   const summary =
     report.debtStrategy.loans.length === 0
       ? '등록된 대출 없음'
-      : `잔액 ${formatAmount(report.debtStrategy.totalBalance)}원 · 월 상환 ${formatAmount(report.debtStrategy.totalMonthlyPayment)}원`
+      : `잔액 ${balanceText(report.debtStrategy.totalBalance)} · 월 상환 ${formatAmount(report.debtStrategy.totalMonthlyPayment)}원`
   return (
     <Section title="대출 통합 전략" summary={summary}>
       <div className="px-4 py-4 md:px-5">
         <div className="grid grid-cols-2 gap-3 text-sm">
-          <Metric label="잔액" value={`${formatAmount(report.debtStrategy.totalBalance)}원`} />
+          <Metric label="잔액" value={balanceText(report.debtStrategy.totalBalance)} />
           <Metric label="월 상환" value={`${formatAmount(report.debtStrategy.totalMonthlyPayment)}원`} />
           <Metric label="이번 달 상환" value={`${formatAmount(report.debtStrategy.paidThisMonth)}원`} />
           <Metric label="이번 달 이자" value={`${formatAmount(report.debtStrategy.interestThisMonth)}원`} />
@@ -592,13 +590,14 @@ function DebtStrategy({ report }: { report: MonthlyReport }) {
               <div className="min-w-0">
                 <p className="truncate font-semibold text-[var(--color-text)]">{loan.name}</p>
                 <p className="mt-1 text-[12px] text-[var(--color-text-sub)]">
-                  금리 {loan.interestRate.toFixed(2)}% · 월 이자 예상 {formatAmount(loan.monthlyInterestEstimate)}원 · {priorityLabel(loan.priority)}
+                  금리 {loan.interestRate.toFixed(2)}% · 월 이자 예상 {balanceText(loan.monthlyInterestEstimate)}
+                  {loan.balance !== null && ` · ${priorityLabel(loan.priority)}`}
                 </p>
                 <p className="mt-0.5 text-[12px] text-[var(--color-text-sub)]">
                   예상 완납 {payoffLabel(loan)}
                 </p>
               </div>
-              <p className="shrink-0 text-right text-[14px] font-bold tabular-nums">{formatAmount(loan.balance)}원</p>
+              <p className="shrink-0 text-right text-[14px] font-bold tabular-nums">{balanceText(loan.balance)}</p>
             </div>
           </div>
         ))}
@@ -700,7 +699,7 @@ function CashflowTooltip({ active, payload }: { active?: boolean; payload?: { pa
       <div className="mt-1 space-y-0.5">
         <p className="text-[var(--color-income)]">수입 {row.income ? `${formatAmount(row.income)}원` : '-'}</p>
         <p className="text-[var(--color-expense)]">지출 {row.outflow ? `${formatAmount(row.outflow)}원` : '-'}</p>
-        <p className={toneClass(row.net)}>순수익 {formatSignedAmount(row.net)}</p>
+        <p className={toneClass(row.net)}>수지 {formatSignedAmount(row.net)}</p>
         <p className={cn('font-semibold', toneClass(row.cumulative))}>누적 {formatSignedAmount(row.cumulative)}</p>
       </div>
       {row.mainItems.length > 0 ? (
@@ -729,7 +728,7 @@ type CashflowPoint = {
 }
 
 function CashflowTimeline({ report }: { report: MonthlyReport }) {
-  // 누적 잔고(area)와 일별 순수익(bar)은 자릿수가 크게 달라, Y축을 분리해 막대가 묻히지 않게 한다.
+  // 누적 수지(area)와 일별 수지(bar)은 자릿수가 크게 달라, Y축을 분리해 막대가 묻히지 않게 한다.
   const data: CashflowPoint[] = report.cashflowTimeline.map(row => ({
     label: row.date.slice(5),
     cumulative: row.cumulative,
@@ -738,7 +737,7 @@ function CashflowTimeline({ report }: { report: MonthlyReport }) {
     outflow: row.outflow,
     mainItems: row.mainItems,
   }))
-  const summary = data.length === 0 ? '거래 없음' : `말 잔고 ${formatSignedAmount(data[data.length - 1].cumulative)}`
+  const summary = data.length === 0 ? '거래 없음' : `월 수지 ${formatSignedAmount(data[data.length - 1].cumulative)}`
   return (
     <Section title="캐시플로우" summary={summary}>
       {data.length === 0 ? (
@@ -761,9 +760,9 @@ function CashflowTimeline({ report }: { report: MonthlyReport }) {
             </ComposedChart>
           </ResponsiveContainer>
           <div className="mt-3 flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-[12px] text-[var(--color-text-sub)]">
-            <LegendDot color="var(--color-primary)" label="누적 잔고" />
-            <LegendDot color="var(--color-income)" label="일 순수익 (+)" />
-            <LegendDot color="var(--color-expense)" label="일 순수익 (−)" />
+            <LegendDot color="var(--color-primary)" label="누적 수지" />
+            <LegendDot color="var(--color-income)" label="일 수지 (+)" />
+            <LegendDot color="var(--color-expense)" label="일 수지 (−)" />
           </div>
         </div>
       )}
@@ -774,7 +773,7 @@ function CashflowTimeline({ report }: { report: MonthlyReport }) {
 function AnnualOutlook({ report }: { report: MonthlyReport }) {
   const expectedSum = report.annualOutlook.reduce((s, r) => s + r.expectedBalance, 0)
   return (
-    <Section title="연간 전망" summary={`예상 잔액 합계 ${formatSignedAmount(expectedSum)}`}>
+    <Section title="연간 전망" summary={`예상 수지 합계 ${formatSignedAmount(expectedSum)}`}>
       <div className="md:hidden">
         <div className="divide-y divide-[var(--color-border)]">
           {report.annualOutlook.map(row => (
@@ -805,7 +804,7 @@ function AnnualOutlook({ report }: { report: MonthlyReport }) {
               <th className="px-5 py-3 text-right font-semibold">실제 지출</th>
               <th className="px-5 py-3 text-right font-semibold">생활비 예산</th>
               <th className="px-5 py-3 text-right font-semibold">대출 상환</th>
-              <th className="px-5 py-3 text-right font-semibold">예상 잔액</th>
+              <th className="px-5 py-3 text-right font-semibold">예상 수지</th>
               <th className="px-5 py-3 font-semibold">이벤트</th>
             </tr>
           </thead>

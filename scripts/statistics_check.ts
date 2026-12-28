@@ -13,6 +13,8 @@ async function main() {
   process.env.WORK_MCP_TOKEN = 'local-fixture-only-owner-token-with-32-chars'
   const { default: db, initDb } = await import('../lib/db')
   const { GET: list } = await import('../app/api/transactions/route')
+  const { GET: report } = await import('../app/api/report/route')
+  const { ledgerList } = await import('../lib/ledger-list')
   const { GET: summary } = await import('../app/api/summary/route')
   const request = (query: string) => new NextRequest('http://localhost/api/transactions?' + query, {
     headers: { authorization: 'Bearer ' + process.env.WORK_MCP_TOKEN },
@@ -21,6 +23,7 @@ async function main() {
   try {
     await initDb()
     await db.executeMultiple(`
+      INSERT INTO categories (id, type, name) VALUES ('food','expense','Food');
       INSERT INTO transactions (id, date, type, category_id, asset_id, amount, content) VALUES
         ('before','2025-12-24','expense','food','a',200,'Outside'),
         ('start','2025-12-25','expense','food','a',100,'Lunch'),
@@ -60,6 +63,32 @@ async function main() {
     assert.deepEqual(monthly.rows.map(row => row.count), [2, 2])
     assert.equal(contentBreakdown(txs, 'income', 'month', month).total, 1200)
     assert.equal(contentBreakdown(await read(''), 'expense', 'year', annual).total, 500)
+    const options = { search: '', assetFilter: '', categoryFilter: '', filter: 'all', sort: 'newest' } as const
+    const ledger = ledgerList(txs, [], [], options)
+    const byAsset = ledgerList(txs, [], [], { ...options, assetFilter: 'a' })
+    const account = await (await summary(request(query + '&asset_id=a'))).json()
+    assert.deepEqual(account, { income: 1200, expense: 230, outflow: 235 })
+    assert.equal(account.outflow, byAsset.outflow)
+    assert.equal((await summary(request(query + '&asset_id='))).status, 400)
+    const monthlyReport = async () => (await report(request(query))).json() as Promise<import('../lib/report').MonthlyReport>
+    const r = await monthlyReport()
+    assert.equal(r.summary.income, ledger.totals.income)
+    assert.equal(r.summary.expense, cats.total)
+    assert.equal(r.summary.expense, ledger.totals.expense)
+    assert.equal(r.summary.outflow, ledger.outflow)
+    assert.equal(r.summary.transferFees, 5)
+    assert.equal(r.summary.loanRepayment, 100)
+    assert.equal(r.summary.loanPrincipal, 80)
+    assert.equal(r.summary.loanInterest, 20)
+    assert.equal(r.summary.balance, 795)
+    assert.equal(r.cashflowTimeline.at(-1)?.cumulative, 795)
+    assert.equal(r.annualOutlook[11].actualOutflow, 405)
+    assert.deepEqual(r.categoryAnalysis.map(c => [c.name, c.amount, c.count]).sort(), [['Food', 150, 2], ['미분류', 150, 2]])
+    await db.execute("UPDATE transactions SET fee=10 WHERE id='fee'")
+    const refreshed = await monthlyReport()
+    assert.equal(refreshed.summary.outflow, 410)
+    assert.equal(refreshed.summary.expense, 300)
+    assert.equal(refreshed.cashflowTimeline.at(-1)?.cumulative, 790)
     console.log('Statistics period, category, week, year, fee and asset filters passed')
   } finally {
     db.close()
