@@ -3,8 +3,7 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
 import { useSWRConfig } from 'swr'
 import { affectedLedgerQuery, isDeletedAsset, type AssetFailure, type LedgerChange } from './ledger-cache'
-import { createStoreLoader, type StoreKey, type StoreState } from './store-load'
-import { applyBudgetChanges, type BudgetChange } from './budget'
+import { createStoreLoader, type BudgetData, type StoreKey, type StoreState } from './store-load'
 import type { Category, Asset, SavingsGoal, WishlistItem, Memo } from './types'
 
 interface StoreActions {
@@ -23,7 +22,7 @@ interface StoreActions {
   deleteCategory: (id: string) => void
   applyCategorySettings: (categories: Category[], deletedIds: string[]) => void
 
-  updateBudgets: (year: number, month: number, changes: BudgetChange[]) => void
+  refreshBudgets: (notifyTabs?: boolean) => Promise<BudgetData | null>
 
   refreshSavingsGoals: () => Promise<void>
   addSavingsGoal: (g: SavingsGoal) => void
@@ -43,6 +42,12 @@ interface StoreActions {
 }
 
 const StoreContext = createContext<(StoreState & StoreActions) | null>(null)
+const BUDGET_SYNC_KEY = 'lw_budget_changed'
+
+// Only a change signal crosses tabs. Amounts and category names stay out of storage.
+function notifyBudgetTabs() {
+  try { localStorage.setItem(BUDGET_SYNC_KEY, crypto.randomUUID()) } catch { /* storage may be disabled */ }
+}
 
 // 일시적 실패(Turso 콜드스타트·순간 네트워크 끊김)를 짧은 재시도로 흡수한다.
 // 이게 없으면 한 번의 순간 실패가 Promise.allSettled에서 영구 빈 데이터로 고착된다. → LF3
@@ -84,6 +89,23 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     return loader.dispose
   }, [loader, refresh])
 
+  useEffect(() => {
+    function sync(event: Event) {
+      if (event instanceof StorageEvent && event.key !== BUDGET_SYNC_KEY) return
+      if (event instanceof PageTransitionEvent && !event.persisted) return
+      void loader.refreshBudgets()
+      void mutate(key => affectedLedgerQuery(key, {}), undefined, { revalidate: true })
+    }
+    window.addEventListener('storage', sync)
+    window.addEventListener('online', sync)
+    window.addEventListener('pageshow', sync)
+    return () => {
+      window.removeEventListener('storage', sync)
+      window.removeEventListener('online', sync)
+      window.removeEventListener('pageshow', sync)
+    }
+  }, [loader, mutate])
+
   function invalidate(impact: LedgerChange) {
     // Clearing a cached result also cancels deduplication of a pre-save read.
     // Only mounted queries refetch now. Others load on their next visit.
@@ -96,6 +118,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   function change(keys: StoreKey[], update: (s: StoreState) => StoreState, impact: LedgerChange = {}) {
     setState(update)
     loader.changed(keys)
+    if (keys.includes('categories')) notifyBudgetTabs()
     if (keys.some(key => key !== 'memos')) invalidate(impact)
   }
 
@@ -134,10 +157,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       { transactions: !!deletedIds.length, recurring: !!deletedIds.length },
     ),
 
-    updateBudgets: (year, month, changes) => change(['budgets'], s => ({
-      ...s,
-      budgets: applyBudgetChanges(s.budgets, year, month, changes),
-    })),
+    refreshBudgets: (notifyTabs = false) => {
+      if (notifyTabs) notifyBudgetTabs()
+      invalidate({})
+      return loader.refreshBudgets()
+    },
 
     refreshSavingsGoals: loader.refreshSavingsGoals,
     addSavingsGoal: (g) => change(['savingsGoals'], s => ({

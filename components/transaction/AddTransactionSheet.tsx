@@ -302,7 +302,8 @@ export default function AddTransactionSheet({ open, onClose, recurringList, mont
         body: JSON.stringify(payload),
       })
       if (res.ok) {
-        transactionsChanged({ recurring: !!fromTemplate || res.headers.get('X-Recurring-Moved') === '1' })
+        // A date edit can change the applied month under another cached cutoff.
+        transactionsChanged({ recurring: payload.month_start_day !== undefined || res.headers.get('X-Recurring-Moved') === '1' })
         if (continueAdding) {
           draft.reset()
           resetCalc('')

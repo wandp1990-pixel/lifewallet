@@ -14,21 +14,32 @@ export function statisticsPeriod(year: number, month: number, startDay: number, 
   }
 }
 
+export function categoryTotals(
+  transactions: Pick<Transaction, 'type' | 'category_id' | 'amount'>[],
+  categoryIds: ReadonlySet<string>,
+  type: StatType,
+) {
+  const sums = new Map<string, { amount: number; count: number }>()
+  for (const tx of transactions) {
+    if (tx.type !== type) continue
+    const id = categoryIds.has(tx.category_id) ? tx.category_id : ''
+    const entry = sums.get(id) ?? { amount: 0, count: 0 }
+    entry.amount += tx.amount
+    entry.count++
+    sums.set(id, entry)
+  }
+  return sums
+}
+
 export function categoryBreakdown(
   transactions: Pick<Transaction, 'type' | 'category_id' | 'amount'>[],
   categories: Pick<Category, 'id' | 'name' | 'icon'>[],
   type: StatType,
 ) {
   const lookup = new Map(categories.map(cat => [cat.id, cat]))
-  const sums = new Map<string, number>()
-  let total = 0
-  for (const tx of transactions) {
-    if (tx.type !== type) continue
-    const id = lookup.has(tx.category_id) ? tx.category_id : ''
-    sums.set(id, (sums.get(id) ?? 0) + tx.amount)
-    total += tx.amount
-  }
-  const rows = Array.from(sums, ([id, amount]) => ({
+  const sums = categoryTotals(transactions, new Set(lookup.keys()), type)
+  const total = [...sums.values()].reduce((sum, value) => sum + value.amount, 0)
+  const rows = Array.from(sums, ([id, { amount }]) => ({
     id,
     name: lookup.get(id)?.name ?? '미분류',
     icon: lookup.get(id)?.icon || 'box',

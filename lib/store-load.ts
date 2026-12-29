@@ -10,6 +10,7 @@ interface StoreData {
 }
 
 export type StoreKey = keyof StoreData
+export type BudgetData = Pick<StoreData, 'categories' | 'budgets'>
 export interface StoreState extends StoreData {
   ready: boolean
   failedLoads: StoreKey[]
@@ -69,13 +70,19 @@ export function createStoreLoader(
       }, retryDelay)
       timers.add(timer)
     }
+    return patch
   }
 
   return {
-    refresh: () => load(failed.size ? [...failed] : undefined),
-    refreshAssets: () => load(['assets']),
-    refreshSavingsGoals: () => load(['savingsGoals']),
-    refreshWishlist: () => load(['wishlist']),
+    refresh: async () => { await load(failed.size ? [...failed] : undefined) },
+    refreshAssets: async () => { await load(['assets']) },
+    refreshSavingsGoals: async () => { await load(['savingsGoals']) },
+    refreshWishlist: async () => { await load(['wishlist']) },
+    async refreshBudgets(): Promise<BudgetData | null> {
+      const patch = await load(['categories', 'budgets'])
+      // A failed or superseded read cannot confirm the result of a save.
+      return patch?.categories && patch.budgets ? { categories: patch.categories, budgets: patch.budgets } : null
+    },
     changed: (keys: StoreKey[]) => {
       const stale = keys.filter(key => active.has(key))
       if (stale.length) void load(stale)

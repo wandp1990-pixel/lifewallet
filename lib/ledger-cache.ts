@@ -24,5 +24,5 @@ export function affectedLedgerQuery(key: unknown, change: LedgerChange) {
   const path = key.split('?', 1)[0]
   if (path === '/api/report') return true
   if (path === '/api/recurring') return !!change.recurring
-  return !!change.transactions && (path === '/api/transactions' || path.startsWith('/api/transactions/'))
+  return !!change.transactions && (path === '/api/summary' || path === '/api/transactions' || path.startsWith('/api/transactions/'))
 }

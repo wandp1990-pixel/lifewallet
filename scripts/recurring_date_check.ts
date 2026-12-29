@@ -3,7 +3,27 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { NextRequest } from 'next/server'
+import { getDateInDisplayMonth, getMonthRange } from '../lib/monthStart'
+import { recurringMonth } from '../lib/recurring'
 import type { Transaction } from '../lib/types'
+
+// A day before the cutoff falls in the following calendar month.
+// Clamp a missing 29th, 30th or 31st to the end of that calendar month.
+for (const year of [2023, 2024, 2025]) {
+  for (let month = 1; month <= 12; month++) {
+    for (let start = 1; start <= 28; start++) {
+      const { from, to } = getMonthRange(year, month, start)
+      for (let day = 1; day <= 31; day++) {
+        const date = getDateInDisplayMonth(year, month, day, start)
+        const index = day < start ? month : month - 1
+        const last = new Date(Date.UTC(year, index + 1, 0)).getUTCDate()
+        assert.equal(date, new Date(Date.UTC(year, index, Math.min(day, last))).toISOString().slice(0, 10))
+        assert.ok(date >= from && date <= to)
+        assert.equal(recurringMonth(date, start), from.slice(0, 7))
+      }
+    }
+  }
+}
 
 async function main() {
   const dir = await mkdtemp(join(tmpdir(), 'lifewallet-recurring-date-'))

@@ -1,15 +1,17 @@
 import type { Budget, Category, Transaction } from './types'
 import { DAY_MS, getMonthRange } from './monthStart'
 import { todayStr } from './utils'
+import { parseWonInput } from './won-input'
 
 // A budget, including an explicit zero, overrides earlier months for up to 24 months.
-function latestBudget(budgets: Budget[], categoryId: string, year: number, month: number) {
+export const BUDGET_CARRY_MONTHS = 24
+function latestBudget(budgets: Budget[], categoryId: string, year: number, month: number, skipCurrent = false) {
   let best: Budget | undefined
-  let bestAge = 25
+  let bestAge = BUDGET_CARRY_MONTHS + 1
   for (const budget of budgets) {
     if (budget.category_id !== categoryId) continue
     const age = (year - budget.year) * 12 + month - budget.month
-    if (age < 0 || age >= bestAge) continue
+    if (age < (skipCurrent ? 1 : 0) || age >= bestAge) continue
     if (age === 0) return budget
     best = budget
     bestAge = age
@@ -39,8 +41,10 @@ export function getBudgetSummary(
       const budget = entry?.amount ?? 0
       const spent = spending.get(cat.id) ?? 0
       const isDirect = entry?.year === year && entry.month === month
-      const pct = budget > 0 ? Math.min(100, spent / budget * 100) : 0
-      return { cat, budget, spent, isDirect, pct, over: budget > 0 && spent > budget }
+      const hasBudget = entry !== undefined
+      const over = hasBudget && spent > budget
+      const pct = over ? 100 : budget > 0 ? spent / budget * 100 : 0
+      return { cat, budget, spent, hasBudget, isDirect, pct, over }
     })
   return {
     rows,
@@ -49,26 +53,47 @@ export function getBudgetSummary(
   }
 }
 
+// A blank field deletes the override. Its resulting amount also depends on earlier months.
+export function budgetBaseline(budgets: Budget[], id: string, year: number, month: number) {
+  return {
+    previous: budgets.find(b => b.year === year && b.month === month && b.category_id === id)?.amount ?? null,
+    previousFallback: latestBudget(budgets, id, year, month, true)?.amount ?? null,
+  }
+}
+
 export interface BudgetDraft {
   value: string
   previous: number | null
+  previousFallback?: number | null
 }
 
-export interface BudgetChange {
+export interface BudgetChange extends Omit<BudgetDraft, 'value'> {
   category_id: string
-  previous: number | null
   amount: number | null
+}
+
+export function matchesBudget(value: string, current: number | null) {
+  return value.trim() === '' ? current === null : current !== null && parseWonInput(value) === current
+}
+
+export function budgetConflict(draft: BudgetDraft, current: ReturnType<typeof budgetBaseline>) {
+  if (current.previous !== draft.previous && !matchesBudget(draft.value, current.previous)) return true
+  return (draft.previous === null || !draft.value.trim()) && draft.previousFallback !== undefined &&
+    draft.previousFallback !== current.previousFallback
 }
 
 export function getBudgetChanges(drafts: ReadonlyMap<string, BudgetDraft>): BudgetChange[] {
   const changes: BudgetChange[] = []
-  for (const [category_id, { value, previous }] of drafts) {
+  for (const [category_id, { value, previous, previousFallback }] of drafts) {
     const text = value.trim()
-    if (text && !/^(?:\d+|\d{1,3}(?:,\d{3})+)$/.test(text))
+    const amount = text ? parseWonInput(text) : null
+    if (text && amount === null)
       throw new Error('예산을 0 이상의 정수로 입력해주세요.')
-    const amount = text ? Number(text.replace(/,/g, '')) : null
-    if (amount !== null && !Number.isSafeInteger(amount)) throw new Error('예산 금액이 너무 큽니다.')
-    if (amount !== previous) changes.push({ category_id, previous, amount })
+    if (amount === previous) continue
+    const change: BudgetChange = { category_id, previous, amount }
+    if ((previous === null || amount === null) && previousFallback !== undefined)
+      change.previousFallback = previousFallback
+    changes.push(change)
   }
   return changes
 }

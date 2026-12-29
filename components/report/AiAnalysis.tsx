@@ -270,7 +270,7 @@ function MonthlyAnalysis({ report, year, month, monthStartDay }: Props) {
         ) : data ? (
           <>
             <p className="mb-3 text-[12px] text-[var(--color-text-sub)]">
-              생성일 {new Date(data.updated_at).toLocaleString('ko-KR')}
+              저장일 {new Date(data.updated_at).toLocaleString('ko-KR')} · 저장 후 거래나 월 시작일을 바꿨다면 분석을 다시 생성해 주세요.
             </p>
             <ReactMarkdown remarkPlugins={[remarkGfm]} components={MD_COMPONENTS}>
               {data.content}

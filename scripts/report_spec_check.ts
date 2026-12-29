@@ -310,5 +310,71 @@ console.log('예산과 반복 거래 중복 및 누락 방지')
   check('예상 지출 상세 합계와 총액 일치', forecast.totalPlannedOutflow === 320 && forecast.items.reduce((n, i) => n + i.amount, 0) === 320)
 }
 
+console.log('20차 저축·상환 및 잔액 비교')
+{
+  const savingsLoan = asset({ id: 'loan', group_type: 'loan', savings_tracking: true, balance: -500_000 })
+  const bank = asset({ id: 'bank', balance: 880_000 })
+  const salary = tx({ type: 'income', amount: 1_000_000, asset_id: 'other' })
+  const payment = tx({ type: 'loan_repayment', amount: 120_000, fee: 20_000, from_asset_id: 'bank', to_asset_id: 'loan' })
+  const make = (both: boolean, amount = 120_000) => buildMonthlyReport(baseInput({
+    transactions: [salary, { ...payment, amount }], assets: [{ ...bank, savings_tracking: both }, savingsLoan],
+  }))
+  check('저축 추적 대출에는 원금만 적립', make(false).summary.savingsRate === 10, make(false).summary.savingsRate)
+  check('상환 양쪽 계좌 추적 시 이자만 순감소', make(true).savingsSummary.avgMonthlySavings === -20_000, make(true).savingsSummary.avgMonthlySavings)
+  check('이자만 낸 경우 대출 원금 변동 없음', make(false, 20_000).summary.savingsRate === 0)
+  const unknown = buildMonthlyReport(baseInput({
+    transactions: [payment, tx({ type: 'expense', asset_id: 'bank', amount: 50_000 })],
+    assets: [{ ...bank, balance_date: '2026-04-01' }, { ...savingsLoan, balance_date: '2026-04-01', balance: 0 }],
+  }))
+  const { summary, debtStrategy } = unknown
+  check('기준일 이전에는 현재 잔액을 대신 쓰지 않음', summary.pointInTimeUncertain && summary.totalAssets === null && summary.totalDebt === null && summary.netWorth === null && summary.netWorthChange === null, summary)
+  check('복원 불가 시 상환 실적은 유지하고 완납 판정 보류', debtStrategy.loans[0].balance === null && debtStrategy.totalBalance === null && !debtStrategy.loans[0].paidOffThisMonth && debtStrategy.loans[0].payoffStatus === 'unknown' && debtStrategy.paidThisMonth === 120_000)
+  check('복원 불가 시 비상자금·부채 비율 판정 보류', unknown.healthMetrics.filter(m => ['emergencyFund', 'debtRatio'].includes(m.key)).every(m => m.value === null && m.level === 'none'))
+  check('과거 잔액 불확실 시 순자산·비상금 조언 제외', !unknown.insights.strengths.some(i => /순자산|비상금/.test(i.title)) && !unknown.recommendations.some(r => r.id.startsWith('emergency')))
+  const current = buildMonthlyReport(baseInput({
+    transactions: [tx({ type: 'expense', amount: 50_000, asset_id: 'bank' })],
+    assets: [{ ...bank, balance_date: '2026-03-31' }, { ...savingsLoan, visible: false, balance_date: '2026-04-01' }],
+  }))
+  check('보고월 말 잔액은 확정되나 전월 말 미산출이면 월 변동만 보류', !current.summary.pointInTimeUncertain && current.summary.netWorth === bank.balance && current.summary.netWorthChange === null)
+  check('숨긴 대출은 관리 잔액과 별도로 불확실성 처리', current.debtStrategy.totalBalance === null && current.summary.totalDebt === 0)
+}
+
+console.log('20차 빈 달과 회계월 경계')
+{
+  const empty = buildMonthlyReport(baseInput({
+    categories: [cat('food', 'expense')], budgets: [{ year: 2026, month: 1, category_id: 'food', amount: 500 }],
+  }))
+  check('전월이 0원이면 0원 유지도 비교 불가', empty.summary.incomeChangeRate === null && empty.summary.expenseChangeRate === null)
+  check('빈 달 실제 수지 0, 미래 전망에만 예산 반영', empty.annualOutlook[0].expectedBalance === 0 && empty.annualOutlook[2].expectedBalance === 0 && empty.annualOutlook[3].expectedBalance === -500)
+  const items = ['2025-12-25', '2026-01-01', '2026-01-03'].map(date => tx({ date, amount: 350, content: '동일 항목' }))
+  const period = { year: 2025, month: 12, monthStartDay: 25 }
+  const single = buildMonthlyReport(baseInput({ ...period, transactions: items }))
+  check('같은 회계월의 3회 결제를 정기 지출로 오인하지 않음', single.anomalies.newRecurring.length === 0)
+  check('전월 0원과 비교월 없는 평균은 증감률 미산출', single.summary.expenseChangeRate === null && single.summary.expenseVs3mRate === null && single.categoryAnalysis[0].vsAvg3mRate === null)
+  const split = buildMonthlyReport(baseInput({
+    ...period, transactions: [items[0], { ...items[0], date: '2025-12-26' }],
+    previousTransactions: [{ ...items[0], date: '2025-12-24' }],
+  }))
+  check('같은 달력 월이어도 회계월이 나뉘면 정기 지출 후보', split.anomalies.newRecurring.length === 1)
+}
+
+{
+  const categories = [cat('food', 'expense'), cat('books', 'expense'), cat('other', 'expense')]
+  const transactions = [tx({ category_id: 'food', amount: 100 }), tx({ category_id: 'other', amount: 50 })]
+  const zero = buildMonthlyReport(baseInput({
+    categories, transactions, budgets: [{ year: 2026, month: 2, category_id: 'food', amount: 0 }],
+  }))
+  const [food, other] = zero.categoryAnalysis
+  check('이월된 0원 예산만 초과 처리', food.hasBudget && food.overBudget && !other.hasBudget && !other.overBudget)
+  check('0원 예산은 소진율 미산출, 초과액은 원화로 표시', food.budgetRate === null &&
+    zero.healthMetrics.find(m => m.key === 'budgetUsageRate')?.value === null &&
+    zero.recommendations.some(r => r.id === 'budget-over' && r.metric === '100원'))
+  const over = buildMonthlyReport(baseInput({
+    categories, transactions, budgets: [{ year: 2026, month: 3, category_id: 'food', amount: 100 }],
+  }))
+  check('개별 예산을 지켜도 합계 초과 시 준수 문구 숨김', over.healthMetrics.find(m => m.key === 'budgetUsageRate')?.value === 150 &&
+    !over.insights.strengths.some(s => s.title === '예산 모두 준수'))
+}
+
 console.log(`\n결과: ${pass} pass / ${fail} fail`)
 process.exit(fail === 0 ? 0 : 1)

@@ -1,7 +1,7 @@
 import { ownerApi } from '@/lib/ledger-api'
 import { NextRequest, NextResponse } from 'next/server'
 import db, { initDb } from '@/lib/db'
-import { transactionRange } from '@/lib/transaction-range'
+import { transactionFilter } from '@/lib/transaction-range'
 import { getOutflowAmount } from '@/lib/finance'
 import type { Transaction } from '@/lib/types'
 
@@ -9,15 +9,15 @@ export const dynamic = 'force-dynamic'
 
 async function handleGET(req: NextRequest) {
   const { searchParams } = new URL(req.url)
-  const range = transactionRange(searchParams)
+  const { range, where, args } = transactionFilter(searchParams)
   if (!range) {
     return NextResponse.json({ error: '조회 기간을 선택해주세요.' }, { status: 400 })
   }
 
   await initDb()
   const rows = await db.execute({
-    sql: `SELECT type, amount, fee FROM transactions WHERE date >= ? AND date <= ?`,
-    args: [range.from, range.to],
+    sql: 'SELECT type, amount, fee FROM transactions' + where,
+    args,
   })
 
   const values = rows.rows as unknown as Pick<Transaction, 'type' | 'amount' | 'fee'>[]

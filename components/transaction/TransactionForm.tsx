@@ -205,7 +205,7 @@ export default function TransactionForm({ mode, initial, transactionId, wishlist
         return
       }
 
-      transactionsChanged({ recurring: res.headers.get('X-Recurring-Moved') === '1' })
+      transactionsChanged({ recurring: payload.month_start_day !== undefined || res.headers.get('X-Recurring-Moved') === '1' })
       if (purchase) await refreshWishlist()
       if (continueAfter) {
         draft.reset()

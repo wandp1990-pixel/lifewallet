@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect, useMemo } from 'react'
+import { useState, useMemo } from 'react'
 import useSWR from 'swr'
 import { ChevronLeft, ChevronRight, ArrowUpDown, Repeat, Search, Plus } from 'lucide-react'
 import { useStore } from '@/lib/store'
@@ -9,7 +9,8 @@ import { categoryBreakdown } from '@/lib/statistics'
 import { ledgerList, type FilterType, type SortType } from '@/lib/ledger-list'
 import type { Transaction, RecurringTransaction, Memo } from '@/lib/types'
 import { formatRecurringSchedule, formatAmount, todayStr } from '@/lib/utils'
-import { getDateInDisplayMonth, getCurrentDisplayMonth, getMonthStartDay, getMonthRange } from '@/lib/monthStart'
+import { getDateInDisplayMonth, getCurrentDisplayMonth, getMonthRange } from '@/lib/monthStart'
+import { useLedgerMonth } from '@/lib/use-ledger-month'
 import { fetcher } from '@/lib/fetcher'
 import { isRecurringApplied, recurringAssetLabel } from '@/lib/recurring'
 import ListTab from '@/components/ledger/ListTab'
@@ -44,10 +45,7 @@ export default function LedgerPage() {
   const { categories, assets, memos, transactionsChanged } = useStore()
   const ledgerRequest = useLedgerRequest()
 
-  const now = new Date()
-  const [year, setYear] = useState(now.getFullYear())
-  const [month, setMonth] = useState(now.getMonth() + 1)
-  const [monthStartDay, setMonthStartDay] = useState<number | null>(null)
+  const { year, month, monthStartDay, setYear, setMonth, yearlyYear, setYearlyYear } = useLedgerMonth()
   const [view, setView] = useState<ViewType>('list')
   const [filter, setFilter] = useState<FilterType>('all')
   const [search, setSearch] = useState('')
@@ -67,18 +65,6 @@ export default function LedgerPage() {
   const [editingMemo, setEditingMemo] = useState<Memo | null>(null)
   const [detailMemoId, setDetailMemoId] = useState<string | null>(null)
   const detailMemo = memos.find(memo => memo.id === detailMemoId) ?? null
-
-  // 월별 탭 전용: 연도 단위 탐색 + 연간 거래 데이터
-  const [yearlyYear, setYearlyYear] = useState(now.getFullYear())
-
-  useEffect(() => {
-    const startDay = getMonthStartDay()
-    const displayMonth = getCurrentDisplayMonth(startDay)
-    setMonthStartDay(startDay)
-    setYear(displayMonth.year)
-    setMonth(displayMonth.month)
-    setYearlyYear(displayMonth.year)
-  }, [])
 
   const txUrl = useMemo(() => {
     if (monthStartDay === null) return null
@@ -102,7 +88,9 @@ export default function LedgerPage() {
 
   const { data: transactions = [], isLoading: loading, error: txError, mutate: mutateTx } = useSWR<Transaction[]>(txUrl, fetcher)
   const { data: yearlyTransactions = [], isLoading: yearlyLoading, error: yearlyError, mutate: mutateYear } = useSWR<Transaction[]>(yearlyUrl, fetcher)
-  const { data: recurringRaw, error: recurringError, mutate: mutateRecurring } = useSWR<RecurringTransaction[]>('/api/recurring', fetcher)
+  const { data: recurringRaw, error: recurringError, mutate: mutateRecurring } = useSWR<RecurringTransaction[]>(
+    monthStartDay === null ? null : `/api/recurring?month_start_day=${monthStartDay}`, fetcher,
+  )
   const loadError = view === 'monthly' ? yearlyError : txError
   const recurringList = !recurringError && Array.isArray(recurringRaw) ? recurringRaw : []
 
@@ -313,7 +301,7 @@ export default function LedgerPage() {
             <ChevronLeft size={20} className="text-[var(--color-text-sub)]" />
           </button>
           <span className="text-[17px] font-semibold text-[var(--color-text)]">
-            {view === 'monthly' ? `${yearlyYear}년` : `${year}년 ${month}월`}
+            {monthStartDay === null ? '…' : view === 'monthly' ? `${yearlyYear}년` : `${year}년 ${month}월`}
           </span>
           <button
             onClick={view === 'monthly' ? nextYear : nextMonth}
@@ -370,7 +358,7 @@ export default function LedgerPage() {
         {/* 요약 카드 — 월별 탭은 MonthlyTab 내부에서 자체 렌더 */}
         {view !== 'monthly' && !txError && (
           <div className="px-4 py-3 bg-[var(--color-surface-sub)]">
-            {loading ? (
+            {monthStartDay === null || loading ? (
               <SkeletonSummaryCard />
             ) : (
             <div className="bg-[var(--color-surface)] rounded-2xl min-h-20 border border-[var(--color-border)] shadow-[0px_2px_10px_rgba(0,0,0,0.06)] flex flex-col px-[18px] py-3 justify-center">
@@ -468,7 +456,7 @@ export default function LedgerPage() {
           <p>거래 내역을 불러오지 못했습니다.</p>
           <button className="mt-3 text-[var(--color-primary)]" onClick={() => view === 'monthly' ? mutateYear() : mutateTx()}>다시 시도</button>
         </div>
-      ) : loading && view !== 'monthly' && view !== 'memo' ? (
+      ) : (monthStartDay === null || loading) && view !== 'monthly' && view !== 'memo' ? (
         <div className="px-4 pt-3 pb-4 space-y-3">
           <SkeletonCard rows={4} />
           <SkeletonCard rows={3} />

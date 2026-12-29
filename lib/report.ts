@@ -1,5 +1,6 @@
+import { categoryTotals } from './statistics'
 import { getBudgetSummary } from './budget'
-import { assetBalanceDelta, estimateLoanPayoff, getDebtBalance, getExpenseAmount, getLoanRepaymentAmount, getOutflowAmount, isDebtAssetType } from './finance'
+import { assetBalanceDelta, estimateLoanPayoff, getDebtBalance, getExpenseAmount, getLoanRepaymentAmount, getOutflowAmount, isDebtAssetType, transactionAssetIds } from './finance'
 import { validDate } from './ledger-errors'
 import { getDisplayMonth, getMonthRange } from './monthStart'
 import type { Asset, AssetGroupType, Budget, Category, Essentiality, RecurringTransaction, SavingsGoal, Transaction, WishlistItem } from './types'
@@ -97,18 +98,25 @@ export interface MonthlyReportInput {
 
 // 보고 월 말(asOf) 시점의 자산 잔액을 거래로 복원한다.
 // asset.balance는 "현재" 단일 스냅샷이므로, asOf 이후 거래의 부호 델타를 역산해 그 달 말 잔액을 구한다.
-// 수동 잔액 앵커(balance_date)가 asOf보다 뒤면 거래만으로 복원 불가 → uncertain.
+// 수동 잔액 앵커(balance_date)가 asOf보다 뒤면 거래만으로 복원 불가 → null.
 // 부호 규칙은 finance.ts assetBalanceDelta 단일 소스 (DB 쓰기·자산 상세 러닝밸런스와 공유).
 function reconstructBalanceAsOf(
   asset: Asset,
   laterDeltaByAsset: Map<string, number>,
   asOf: string,
-): { balance: number; uncertain: boolean } {
-  if (asset.balance_date && asset.balance_date > asOf) {
-    return { balance: asset.balance, uncertain: true }
+): number | null {
+  if (asset.balance_date && asset.balance_date > asOf) return null
+  return asset.balance - (laterDeltaByAsset.get(asset.id) ?? 0)
+}
+
+// Missing balances are not zero. Keep unrelated totals and cash flows usable.
+function sumKnown(values: (number | null)[]): number | null {
+  let total = 0
+  for (const value of values) {
+    if (value === null) return null
+    total += value
   }
-  const delta = laterDeltaByAsset.get(asset.id) ?? 0
-  return { balance: asset.balance - delta, uncertain: false }
+  return total
 }
 
 // 보고 월 말(asOf) 시점에 아직 개설되지 않은 자산(시작일이 asOf보다 뒤)은 그 달에 존재하지 않았으므로
@@ -132,12 +140,13 @@ function buildDeltaMap(transactions: Transaction[]): Map<string, number> {
 }
 
 // asOf 시점의 순자산 = visible·existedAsOf 자산의 (비부채 잔액 합 − 부채 잔액 합). 잔액은 deltaMap으로 복원. (REPORT_SPEC §1.5/§1.6)
-function netWorthAsOf(assets: Asset[], deltaMap: Map<string, number>, asOf: string): number {
+function netWorthAsOf(assets: Asset[], deltaMap: Map<string, number>, asOf: string): number | null {
   let total = 0
   let debt = 0
   for (const asset of assets) {
     if (!asset.visible || !existedAsOf(asset, asOf)) continue
-    const bal = reconstructBalanceAsOf(asset, deltaMap, asOf).balance
+    const bal = reconstructBalanceAsOf(asset, deltaMap, asOf)
+    if (bal === null) return null
     if (isDebtAssetType(asset.group_type)) debt += getDebtBalance(bal)
     else total += bal
   }
@@ -157,6 +166,9 @@ export interface MonthlyReport {
     income: number
     expense: number
     loanRepayment: number
+    loanPrincipal: number
+    loanInterest: number
+    transferFees: number
     outflow: number
     balance: number
     savingsRate: number | null
@@ -166,12 +178,12 @@ export interface MonthlyReport {
     expense3mAvg: number
     incomeVs3mRate: number | null
     expenseVs3mRate: number | null
-    totalAssets: number
-    totalDebt: number
-    netWorth: number
-    netWorthChange: number
+    totalAssets: number | null
+    totalDebt: number | null
+    netWorth: number | null
+    netWorthChange: number | null
     // 시점 잔액(totalAssets/totalDebt/netWorth, 대출 balance)은 보고 월 말 기준으로 거래 역산 복원한 값.
-    // 수동 잔액 앵커가 보고 월보다 뒤인 자산이 있어 일부 복원이 불확실하면 true.
+    // 보고월 잔액을 계산할 수 없는 관리 자산이 있으면 true. 해당 잔액과 파생 수치는 null.
     pointInTimeUncertain: boolean
   }
   categoryAnalysis: {
@@ -180,6 +192,7 @@ export interface MonthlyReport {
     icon: string
     amount: number
     budget: number
+    hasBudget: boolean
     budgetRate: number | null
     share: number
     count: number
@@ -191,21 +204,21 @@ export interface MonthlyReport {
     loans: {
       assetId: string
       name: string
-      balance: number
+      balance: number | null
       monthlyPayment: number
       interestRate: number
       endDate: string
       paidThisMonth: number
       interestThisMonth: number
-      monthlyInterestEstimate: number
+      monthlyInterestEstimate: number | null
       estimatedPayoffMonths: number | null
       estimatedPayoffDate: string
       totalInterestEstimate: number | null
-      payoffStatus: 'paid_off' | 'not_configured' | 'payment_too_low' | 'ok'
+      payoffStatus: 'unknown' | 'paid_off' | 'not_configured' | 'payment_too_low' | 'ok'
       paidOffThisMonth: boolean // 이번 달에 완납됨(잔액 0 + 당월상환 > 0). 과거에 이미 정리된 잔액 0 대출과 구분.
       priority: 'high_interest' | 'quick_close' | 'heavy_payment' | 'normal'
     }[]
-    totalBalance: number
+    totalBalance: number | null
     totalMonthlyPayment: number
     paidThisMonth: number
     interestThisMonth: number
@@ -295,7 +308,7 @@ function nextMonth(year: number, month: number) {
 }
 
 function changeRate(current: number, previous: number): number | null {
-  if (previous === 0) return current === 0 ? 0 : null
+  if (previous === 0) return null
   return ((current - previous) / previous) * 100
 }
 
@@ -312,15 +325,6 @@ function inRange(date: string, from: string, to: string) {
   return date >= from && date <= to
 }
 
-function sumExpenseByCategory(transactions: Transaction[]): Map<string, number> {
-  const map = new Map<string, number>()
-  for (const tx of transactions) {
-    if (tx.type !== 'expense') continue
-    map.set(tx.category_id, (map.get(tx.category_id) ?? 0) + tx.amount)
-  }
-  return map
-}
-
 function getCategoryName(categoryId: string, categories: Category[]) {
   const category = categories.find(c => c.id === categoryId)
   return {
@@ -330,6 +334,7 @@ function getCategoryName(categoryId: string, categories: Category[]) {
 }
 
 interface InsightContext {
+  withinTotalBudget: boolean
   hasActivity: boolean
   income: number
   expense: number
@@ -342,8 +347,8 @@ interface InsightContext {
   debtRatio: number | null
   expenseChangeRate: number | null
   incomeChangeRate: number | null
-  netWorth: number
-  netWorthChange: number
+  netWorth: number | null
+  netWorthChange: number | null
   avgMonthlySavings: number
   categoryAnalysis: MonthlyReport['categoryAnalysis']
   highInterestLoan: { name: string; interestRate: number; balance: number } | null
@@ -397,9 +402,9 @@ function buildInsights(ctx: InsightContext): MonthlyReport['insights'] {
   const reducerCategory = ctx.categoryAnalysis
     .filter(c => c.vsAvg3mRate !== null && c.vsAvg3mRate <= -10 && c.avg3m > 0)
     .sort((a, b) => (a.vsAvg3mRate ?? 0) - (b.vsAvg3mRate ?? 0))[0] ?? null
-  const budgetedCategories = ctx.categoryAnalysis.filter(c => c.budget > 0)
+  const budgetedCategories = ctx.categoryAnalysis.filter(c => c.hasBudget)
   const overBudget = ctx.categoryAnalysis
-    .filter(c => c.overBudget && c.budgetRate !== null)
+    .filter(c => c.overBudget)
     .sort((a, b) => (b.amount - b.budget) - (a.amount - a.budget))
   const behindGoal = ctx.savingsGoals.find(g => (g.status === 'behind' || g.status === 'at_risk') && g.requiredMonthlySavings !== null)
   const achievedGoal = ctx.savingsGoals.find(g => g.status === 'achieved')
@@ -424,17 +429,17 @@ function buildInsights(ctx: InsightContext): MonthlyReport['insights'] {
   if (ctx.incomeChangeRate !== null && ctx.incomeChangeRate >= 5) {
     strengths.push({ score: 45, insight: { kind: 'strength', title: '수입 증가', detail: '전월 대비 수입이 늘었습니다', metric: signedLevelPercent(ctx.incomeChangeRate) } })
   }
-  if (budgetedCategories.length > 0 && overBudget.length === 0) {
+  if (ctx.withinTotalBudget && budgetedCategories.length > 0 && overBudget.length === 0) {
     strengths.push({ score: 48, insight: { kind: 'strength', title: '예산 모두 준수', detail: `예산 설정한 ${budgetedCategories.length}개 카테고리 모두 예산 내`, metric: undefined } })
   }
   if (achievedGoal) {
     strengths.push({ score: 60, insight: { kind: 'strength', title: `목표 달성: ${achievedGoal.name}`, detail: '저축 목표를 달성했습니다', metric: formatLevelPercent(achievedGoal.progress) } })
   }
   // 폴백 — 적자 달에도 노출할 상대적 긍정 신호 (잘한 점 빈 카드 방지)
-  if (ctx.netWorthChange > 0) {
+  if (ctx.netWorthChange !== null && ctx.netWorthChange > 0) {
     strengths.push({ score: 40, insight: { kind: 'strength', title: '순자산 증가', detail: '이번 달 자산이 늘었습니다', metric: signedWonText(ctx.netWorthChange) } })
-  } else if (ctx.netWorth > 0) {
-    strengths.push({ score: 25, insight: { kind: 'strength', title: '순자산 플러스 유지', detail: `자산이 부채보다 ${wonText(ctx.netWorth)} 많습니다`, metric: signedWonText(ctx.netWorth) } })
+  } else if (ctx.netWorth !== null && ctx.netWorth > 0) {
+    strengths.push({ score: 25, insight: { kind: 'strength', title: '순자산 플러스', detail: `자산이 부채보다 ${wonText(ctx.netWorth)} 많습니다`, metric: signedWonText(ctx.netWorth) } })
   }
   if (reducerCategory && reducerCategory.vsAvg3mRate !== null) {
     strengths.push({ score: 30, insight: { kind: 'strength', title: `${reducerCategory.name} 절약`, detail: `평소(${wonText(reducerCategory.avg3m)})보다 적게 썼습니다`, metric: signedLevelPercent(reducerCategory.vsAvg3mRate) } })
@@ -464,7 +469,7 @@ function buildInsights(ctx: InsightContext): MonthlyReport['insights'] {
   }
   for (const cat of overBudget.slice(0, 2)) {
     const overage = cat.amount - cat.budget
-    warnings.push({ score: 60 + Math.min(overage / 10000, 20), insight: { kind: 'warning', title: `${cat.name} 예산 초과`, detail: `예산 ${wonText(cat.budget)} 대비 ${wonText(overage)} 초과`, metric: formatLevelPercent(cat.budgetRate ?? 0) } })
+    warnings.push({ score: 60 + Math.min(overage / 10000, 20), insight: { kind: 'warning', title: `${cat.name} 예산 초과`, detail: `예산 ${wonText(cat.budget)} 대비 ${wonText(overage)} 초과`, metric: cat.budgetRate === null ? wonText(overage) : formatLevelPercent(cat.budgetRate) } })
   }
   if (ctx.expenseChangeRate !== null && ctx.expenseChangeRate >= 25) {
     warnings.push({ score: 65, insight: { kind: 'warning', title: '지출 급증', detail: `전월 대비 ${wonText(Math.max(ctx.expense - ctx.previousExpense, 0))} 늘었습니다`, metric: signedLevelPercent(ctx.expenseChangeRate) } })
@@ -645,7 +650,7 @@ interface RecommendationContext {
   loanAssets: Asset[]
   reportDateKey: string
   savingsGoals: MonthlyReport['savingsSummary']['goals']
-  overBudgetCategories: { name: string; amount: number; budget: number; budgetRate: number }[]
+  overBudgetCategories: MonthlyReport['categoryAnalysis']
 }
 
 // 우선순위·트리거는 SCHEMA.md `MonthlyReport.recommendations` "Rule·우선순위" 단일 소스.
@@ -658,7 +663,7 @@ function buildRecommendations(ctx: RecommendationContext): Recommendation[] {
   // 1. 고금리 대출(≥8%) 우선상환 — 비상금 3개월 이상 확보 시 (severity high)
   if (ctx.emergencyFundMonths !== null && ctx.emergencyFundMonths >= 3) {
     for (const loan of ctx.loans) {
-      if (loan.priority !== 'high_interest' || loan.balance <= 0) continue
+      if (loan.priority !== 'high_interest' || loan.balance === null || loan.balance <= 0) continue
       const asset = ctx.loanAssets.find(a => a.id === loan.assetId)
       let detail = `금리 ${loan.interestRate.toFixed(1)}%의 고금리 대출입니다. 비상금이 확보된 만큼 여유 자금으로 우선 상환을 검토하세요.`
       let metric: string | undefined = `${formatAmount(loan.balance)}원`
@@ -719,8 +724,10 @@ function buildRecommendations(ctx: RecommendationContext): Recommendation[] {
         id: 'budget-over',
         severity: 'medium',
         title: `${over.name} 예산 초과`,
-        detail: `예산 대비 ${Math.round(over.budgetRate)}% 지출(${formatAmount(over.amount - over.budget)}원 초과). 예산을 조정하거나 다음 달 지출을 점검하세요.`,
-        metric: roundPercent(over.budgetRate),
+        detail: over.budgetRate === null
+          ? `0원으로 설정한 예산을 ${wonText(over.amount)} 초과했습니다. 다음 달 예산과 지출을 확인하세요.`
+          : `예산 대비 ${Math.round(over.budgetRate)}% 지출(${formatAmount(over.amount - over.budget)}원 초과). 예산을 조정하거나 다음 달 지출을 점검하세요.`,
+        metric: over.budgetRate === null ? wonText(over.amount) : roundPercent(over.budgetRate),
       },
     })
   }
@@ -786,7 +793,6 @@ interface AnomalyContext {
 
 interface ContentGroupTx {
   amount: number
-  month: string      // YYYY-MM
   bucket: 0 | 1 | 2  // 0=이번달 1=전월 2=전전월
   content: string    // 원본(트림) 표기
 }
@@ -831,7 +837,7 @@ function detectAnomalies(ctx: AnomalyContext): MonthlyReport['anomalies'] {
       const key = normalizeContent(tx.content)
       if (!key) continue
       const group = groups.get(key) ?? { categoryId: tx.category_id, items: [] }
-      group.items.push({ amount: tx.amount, month: tx.date.slice(0, 7), bucket: bucketIndex as 0 | 1 | 2, content: tx.content.trim() })
+      group.items.push({ amount: tx.amount, bucket: bucketIndex as 0 | 1 | 2, content: tx.content.trim() })
       groups.set(key, group)
     }
   })
@@ -852,7 +858,7 @@ function detectAnomalies(ctx: AnomalyContext): MonthlyReport['anomalies'] {
     const mid = median(group.items.map(item => item.amount))
     const cluster = group.items.filter(item => isSimilarAmount(item.amount, mid))
     if (cluster.length === 0) continue
-    const distinctMonths = new Set(cluster.map(item => item.month)).size
+    const distinctMonths = new Set(cluster.map(item => item.bucket)).size
     const presentInCurrent = cluster.some(item => item.bucket === 0)
     const representativeAmount = Math.round(cluster.reduce((sum, item) => sum + item.amount, 0) / cluster.length)
     const label = cluster[0].content
@@ -956,20 +962,14 @@ function buildEssentialityBreakdown(
 // 평가증가는 순자산 증감(시점차, REPORT_SPEC §1.6)이 별도로 잡는다.
 function getSavingsNetChange(transactions: Transaction[], assets: Asset[]): number {
   const savingsIds = new Set(assets.filter(a => a.savings_tracking).map(a => a.id))
-  return transactions.reduce((sum, tx) => {
-    if (tx.type === 'income'  && savingsIds.has(tx.asset_id))    return sum + tx.amount
-    if (tx.type === 'expense' && savingsIds.has(tx.asset_id))    return sum - tx.amount
-    if (tx.type === 'loan_repayment') {
-      // 상환 출금은 이자를 포함한다. 대출 자산 자체가 저축 추적 대상인 경우 기존 집계 기준을 유지한다.
-      if (savingsIds.has(tx.from_asset_id)) sum -= tx.amount
-      if (savingsIds.has(tx.to_asset_id)) sum += tx.amount
+  let change = 0
+  for (const tx of transactions) {
+    if (tx.type === 'asset') continue
+    for (const id of transactionAssetIds(tx)) {
+      if (savingsIds.has(id)) change += assetBalanceDelta(tx, id)
     }
-    if (tx.type === 'transfer') {
-      if (savingsIds.has(tx.to_asset_id))   sum += tx.amount
-      if (savingsIds.has(tx.from_asset_id)) sum -= (tx.amount + (tx.fee ?? 0))
-    }
-    return sum
-  }, 0)
+  }
+  return change
 }
 
 // 단일 자산의 순변동 합(부호 델타). 저축 목표 페이스 계산용. `asset`(잔액 조정) 거래는 적립이 아니므로 제외(REPORT_SPEC §0.1b/§4).
@@ -1028,15 +1028,7 @@ export function buildMonthlyReport(input: MonthlyReportInput): MonthlyReport {
 
   // 시점 잔액 복원 — 보고 월 말(to) 이후 거래의 부호 델타를 자산별로 합산해두고, 현재 잔액에서 역산한다.
   const laterDeltaByAsset = buildDeltaMap(laterTransactions)
-  const balanceAsOfByAsset = new Map<string, number>()
-  let pointInTimeUncertain = false
-  for (const asset of assets) {
-    if (!existedAsOf(asset, to)) continue // 보고월에 미존재(시작일이 보고월 이후) → 시점 집계 제외
-    const recon = reconstructBalanceAsOf(asset, laterDeltaByAsset, to)
-    balanceAsOfByAsset.set(asset.id, recon.balance)
-    if (asset.visible && recon.uncertain) pointInTimeUncertain = true
-  }
-  const balanceAsOf = (asset: Asset) => balanceAsOfByAsset.get(asset.id) ?? asset.balance
+  const balanceAsOf = (asset: Asset) => reconstructBalanceAsOf(asset, laterDeltaByAsset, to)
   const previous = previousMonth(year, month)
   const previousRange = getMonthRange(previous.year, previous.month, monthStartDay)
 
@@ -1044,6 +1036,9 @@ export function buildMonthlyReport(input: MonthlyReportInput): MonthlyReport {
   const expense = getExpenseAmount(transactions)
   const loanRepayment = getLoanRepaymentAmount(transactions)
   const outflow = getOutflowAmount(transactions)
+  const transferFees = outflow - expense - loanRepayment
+  const loanTransactions = transactions.filter(t => t.type === 'loan_repayment')
+  const loanInterest = loanTransactions.reduce((sum, tx) => sum + (tx.fee ?? 0), 0)
   const previousIncome = previousTransactions.filter(t => t.type === 'income').reduce((sum, t) => sum + t.amount, 0)
   const previousExpense = getExpenseAmount(previousTransactions)
   const prev2Income = previousPreviousTransactions.filter(t => t.type === 'income').reduce((sum, t) => sum + t.amount, 0)
@@ -1058,31 +1053,28 @@ export function buildMonthlyReport(input: MonthlyReportInput): MonthlyReport {
   const windowMonths = [transactions, previousTransactions, previousPreviousTransactions].filter(list => list.length > 0).length || 1
   const income3mAvg = Math.round((income + previousIncome + prev2Income) / windowMonths)
   const expense3mAvg = Math.round((expense + previousExpense + prev2Expense) / windowMonths)
-  const incomeVs3mRate = income3mAvg > 0 ? ((income - income3mAvg) / income3mAvg) * 100 : null
-  const expenseVs3mRate = expense3mAvg > 0 ? ((expense - expense3mAvg) / expense3mAvg) * 100 : null
+  const incomeVs3mRate = windowMonths > 1 && income3mAvg > 0 ? ((income - income3mAvg) / income3mAvg) * 100 : null
+  const expenseVs3mRate = windowMonths > 1 && expense3mAvg > 0 ? ((expense - expense3mAvg) / expense3mAvg) * 100 : null
 
   // 현 페이스 = 최근 3개월 savings 자산 순변동 평균. 출금 포함 순변동이므로 음수 가능. windowMonths 분모로 신규 사용자 왜곡 방지. (Phase 8)
   const previousSavingsNetChange = getSavingsNetChange(previousTransactions, assets)
   const prev2SavingsNetChange = getSavingsNetChange(previousPreviousTransactions, assets)
   const avgMonthlySavings = Math.round((savingsNetChange + previousSavingsNetChange + prev2SavingsNetChange) / windowMonths)
 
-  const expenseByCategory = new Map<string, { amount: number; count: number }>()
-  for (const tx of transactions) {
-    if (tx.type !== 'expense') continue
-    const current = expenseByCategory.get(tx.category_id) ?? { amount: 0, count: 0 }
-    expenseByCategory.set(tx.category_id, { amount: current.amount + tx.amount, count: current.count + 1 })
-  }
-  const prevExpenseByCategory = sumExpenseByCategory(previousTransactions)
-  const prev2ExpenseByCategory = sumExpenseByCategory(previousPreviousTransactions)
+  const categoryIds = new Set(categories.map(c => c.id))
+  const expenseByCategory = categoryTotals(transactions, categoryIds, 'expense')
+  const prevExpenseByCategory = categoryTotals(previousTransactions, categoryIds, 'expense')
+  const prev2ExpenseByCategory = categoryTotals(previousPreviousTransactions, categoryIds, 'expense')
 
   // Use the same population and carry-forward rules as the dashboard and budget tab.
   const { rows: budgetRows, totalBudget, trackedExpense } = getBudgetSummary(categories, budgets, transactions, year, month)
-  const categoryBudgets = new Map(budgetRows.map(row => [row.cat.id, row.budget]))
+  const categoryBudgets = new Map(budgetRows.map(row => [row.cat.id, row]))
   const categoryAnalysis = [...expenseByCategory.entries()]
     .map(([categoryId, value]) => {
-      const budget = categoryBudgets.get(categoryId) ?? 0
+      const budgetRow = categoryBudgets.get(categoryId)
+      const budget = budgetRow?.budget ?? 0
       const category = getCategoryName(categoryId, categories)
-      const sum3m = value.amount + (prevExpenseByCategory.get(categoryId) ?? 0) + (prev2ExpenseByCategory.get(categoryId) ?? 0)
+      const sum3m = value.amount + (prevExpenseByCategory.get(categoryId)?.amount ?? 0) + (prev2ExpenseByCategory.get(categoryId)?.amount ?? 0)
       const avg3m = Math.round(sum3m / windowMonths)
       return {
         categoryId,
@@ -1090,23 +1082,23 @@ export function buildMonthlyReport(input: MonthlyReportInput): MonthlyReport {
         icon: category.icon,
         amount: value.amount,
         budget,
+        hasBudget: budgetRow?.hasBudget ?? false,
         budgetRate: budget > 0 ? ratio(value.amount, budget) : null,
         share: ratio(value.amount, expense),
         count: value.count,
-        overBudget: budget > 0 && value.amount > budget,
+        overBudget: budgetRow?.over ?? false,
         avg3m,
-        vsAvg3mRate: avg3m > 0 ? ((value.amount - avg3m) / avg3m) * 100 : null,
+        vsAvg3mRate: windowMonths > 1 && avg3m > 0 ? ((value.amount - avg3m) / avg3m) * 100 : null,
       }
     })
     .sort((a, b) => b.amount - a.amount)
 
   const reportDateKey = `${year}-${String(month).padStart(2, '0')}-01`
-  const loanTransactions = transactions.filter(t => t.type === 'loan_repayment')
   // loanAssets(loan 한정)는 예측·권고·연간 전망의 대출 상환 투영에 사용(monthly_payment·interest 필드 의존).
   const loanAssets = assets.filter(asset => asset.group_type === 'loan' && existedAsOf(asset, to))
   // 부채 전략 섹션 대상: loan + card + 마이너스통장. (REPORT_SPEC §3)
   const debtStrategyAssets = assets.filter(asset => DEBT_STRATEGY_TYPES.includes(asset.group_type) && existedAsOf(asset, to))
-  const loans = debtStrategyAssets.map(asset => {
+  const loans = debtStrategyAssets.map((asset): MonthlyReport['debtStrategy']['loans'][number] => {
     const isLoanType = asset.group_type === 'loan'
     // loan은 loan_repayment 거래(to_asset_id)로 상환 추적(이자=fee). card·마통은 '부채자산으로의 이체'로 상환 추적(이자 모델 없음). (REPORT_SPEC §3)
     let paidThisMonth: number
@@ -1122,10 +1114,10 @@ export function buildMonthlyReport(input: MonthlyReportInput): MonthlyReport {
     }
     // 잔액은 현재 스냅샷이 아니라 보고 월 말 복원값 사용 (과거 달 보고서 정확도).
     const reconBalance = balanceAsOf(asset)
-    const balanceValue = getDebtBalance(reconBalance)
+    const balanceValue = reconBalance === null ? null : getDebtBalance(reconBalance)
     const monthlyPayment = asset.monthly_payment ?? 0
     const interestRate = asset.interest_rate ?? 0
-    const payoff = estimateLoanPayoff({
+    const payoff = reconBalance === null ? null : estimateLoanPayoff({
       balance: reconBalance,
       annualInterestRate: interestRate,
       monthlyPayment,
@@ -1133,7 +1125,7 @@ export function buildMonthlyReport(input: MonthlyReportInput): MonthlyReport {
       fromDate: reportDateKey,
     })
     let priority: MonthlyReport['debtStrategy']['loans'][number]['priority'] = 'normal'
-    if (balanceValue > 0) {
+    if (balanceValue !== null && balanceValue > 0) {
       if (interestRate >= 8) priority = 'high_interest'
       else if (monthlyPayment > 0 && balanceValue <= monthlyPayment * 3) priority = 'quick_close'
       else if (income > 0 && monthlyPayment / income >= 0.2) priority = 'heavy_payment'
@@ -1148,15 +1140,15 @@ export function buildMonthlyReport(input: MonthlyReportInput): MonthlyReport {
       endDate: asset.end_date ?? '',
       paidThisMonth,
       interestThisMonth,
-      monthlyInterestEstimate: payoff.monthlyInterest,
-      estimatedPayoffMonths: payoff.estimatedMonths,
-      estimatedPayoffDate: payoff.estimatedPayoffDate,
-      totalInterestEstimate: payoff.totalInterest,
-      payoffStatus: payoff.status,
-      paidOffThisMonth: balanceValue <= 0 && paidThisMonth > interestThisMonth,
+      monthlyInterestEstimate: payoff?.monthlyInterest ?? null,
+      estimatedPayoffMonths: payoff?.estimatedMonths ?? null,
+      estimatedPayoffDate: payoff?.estimatedPayoffDate ?? '',
+      totalInterestEstimate: payoff?.totalInterest ?? null,
+      payoffStatus: payoff?.status ?? 'unknown',
+      paidOffThisMonth: balanceValue === 0 && paidThisMonth > interestThisMonth,
       priority,
     }
-  }).sort((a, b) => b.interestRate - a.interestRate || a.balance - b.balance)
+  }).sort((a, b) => b.interestRate - a.interestRate || (a.balance ?? Number.MAX_SAFE_INTEGER) - (b.balance ?? Number.MAX_SAFE_INTEGER))
 
   // 목표별 페이스 — 연결 자산(asset_id)의 3개월 평균 순변동을, 같은 자산을 공유하는 목표끼리 remainingAmount 비중으로 안분. (REPORT_SPEC §4)
   const goalRemaining = (g: SavingsGoal) => Math.max(g.target_amount - g.current_amount, 0)
@@ -1221,21 +1213,18 @@ export function buildMonthlyReport(input: MonthlyReportInput): MonthlyReport {
   })
 
   const visibleAssets = assets.filter(asset => asset.visible && existedAsOf(asset, to))
-  const totalAssets = visibleAssets
-    .filter(asset => !isDebtAssetType(asset.group_type))
-    .reduce((sum, asset) => sum + balanceAsOf(asset), 0)
-  const totalDebt = visibleAssets
-    .filter(asset => isDebtAssetType(asset.group_type))
-    .reduce((sum, asset) => sum + getDebtBalance(balanceAsOf(asset)), 0)
-  // 비상자금 분자 = 즉시 인출 가능한 유동자산만(현금·은행·저축). 투자·보험·기타 제외. (REPORT_SPEC §5a)
-  const liquidAssets = visibleAssets
-    .filter(asset => LIQUID_GROUP_TYPES.includes(asset.group_type))
-    .reduce((sum, asset) => sum + balanceAsOf(asset), 0)
-  const netWorth = totalAssets - totalDebt
+  const totalAssets = sumKnown(visibleAssets.filter(a => !isDebtAssetType(a.group_type)).map(balanceAsOf))
+  const totalDebt = sumKnown(visibleAssets.filter(a => isDebtAssetType(a.group_type)).map(asset => {
+    const balance = balanceAsOf(asset)
+    return balance === null ? null : getDebtBalance(balance)
+  }))
+  const liquidAssets = sumKnown(visibleAssets.filter(a => LIQUID_GROUP_TYPES.includes(a.group_type)).map(balanceAsOf))
+  const netWorth = totalAssets === null || totalDebt === null ? null : totalAssets - totalDebt
+  const pointInTimeUncertain = netWorth === null
   // 순자산 증감 = 보고월 말 순자산 − 전월 말 순자산 (시점차). 전월 말 잔액은 "전월말 이후 거래"(=이번 달 + later)의
   // 델타로 복원. 수지 근사 폐기 — 대출 원금상환(부채↓)·자산 평가조정이 순자산에 올바르게 반영된다. (REPORT_SPEC §1.6)
   const prevNetWorth = netWorthAsOf(assets, buildDeltaMap([...transactions, ...laterTransactions]), previousRange.to)
-  const netWorthChange = netWorth - prevNetWorth
+  const netWorthChange = netWorth === null || prevNetWorth === null ? null : netWorth - prevNetWorth
   const recurringOutflowThisMonth = recurringTransactions
     .filter(tx => tx.enabled && (tx.type === 'expense' || tx.type === 'loan_repayment'))
     .reduce((sum, tx) => sum + tx.amount, 0)
@@ -1246,7 +1235,7 @@ export function buildMonthlyReport(input: MonthlyReportInput): MonthlyReport {
     getBudgetSummary(categories, budgets, [], next.year, next.month)
   const nextWishlist = wishlist.filter(item => !item.is_done && item.target_date && inRange(item.target_date, nextRange.from, nextRange.to))
   const paidOffIds = new Set(loanAssets
-    .filter(asset => balanceAsOf(asset) === 0 && (!asset.balance_date || asset.balance_date <= to))
+    .filter(asset => balanceAsOf(asset) === 0)
     .map(asset => asset.id))
   const nextRecurring = recurringTransactions.filter(tx => tx.enabled && (
     tx.type === 'expense' || (tx.type === 'loan_repayment' && !paidOffIds.has(tx.to_asset_id))
@@ -1293,8 +1282,7 @@ export function buildMonthlyReport(input: MonthlyReportInput): MonthlyReport {
   for (const tx of [...transactions].sort((a, b) => a.date.localeCompare(b.date))) {
     const current = timelineMap.get(tx.date) ?? { income: 0, outflow: 0, items: [] }
     if (tx.type === 'income') current.income += tx.amount
-    if (tx.type === 'expense' || tx.type === 'loan_repayment') current.outflow += tx.amount
-    if (tx.type === 'transfer') current.outflow += tx.fee ?? 0
+    current.outflow += getOutflowAmount([tx])
     if (tx.content) current.items.push({ content: tx.content, amount: tx.amount })
     timelineMap.set(tx.date, current)
   }
@@ -1322,14 +1310,16 @@ export function buildMonthlyReport(input: MonthlyReportInput): MonthlyReport {
   }, 0)
   const loanProjections = loanAssets.filter(asset => !paidOffIds.has(asset.id)).map(asset => {
     const monthlyPayment = Math.max(asset.monthly_payment ?? 0, recurringByLoan.get(asset.id) ?? 0)
+    const balance = balanceAsOf(asset)
+    if (balance === null) return { monthlyPayment, estimatedMonths: null }
     const payoff = estimateLoanPayoff({
-      balance: balanceAsOf(asset),
+      balance,
       annualInterestRate: asset.interest_rate ?? 0,
       monthlyPayment,
       paymentDay: asset.payment_day ?? 0,
       fromDate: reportDateKey,
     })
-    return { monthlyPayment, estimatedMonths: asset.balance_date > to ? null : payoff.estimatedMonths }
+    return { monthlyPayment, estimatedMonths: payoff.estimatedMonths }
   })
   // 보고월로부터 offset개월 뒤 미래 달의 투영 대출상환 — 완납 추정(estimatedMonths) 이내 달에만 월상환 계상. null(추정불가)은 지속 상환으로 본다.
   const projectedLoanPayments = (offset: number): number => loanProjections.reduce((sum, p) => {
@@ -1360,24 +1350,25 @@ export function buildMonthlyReport(input: MonthlyReportInput): MonthlyReport {
       actualOutflow,
       budgetedExpense,
       loanPayments,
-      expectedBalance: actualIncome > 0 || actualOutflow > 0 ? actualIncome - actualOutflow : -(budgetedExpense + loanPayments),
+      expectedBalance: targetMonth <= month || actualIncome > 0 || actualOutflow > 0
+        ? actualIncome - actualOutflow : -(budgetedExpense + loanPayments),
       events: monthEvents,
     }
   })
 
   const expenseChangeRateValue = changeRate(expense, previousExpense)
-  const debtRatioValue = totalAssets > 0 ? ratio(totalDebt, totalAssets) : null
+  const debtRatioValue = totalAssets !== null && totalAssets > 0 && totalDebt !== null ? ratio(totalDebt, totalAssets) : null
   // 비상자금 개월수 = 유동자산 / 3개월 평균 지출(expense3mAvg). 분자는 유동자산만(REPORT_SPEC §5a),
   // 분모는 단일 월이 아닌 3개월 평균이라 희소한 달의 분모 폭증을 막고 summary의 3개월 rolling과 일관.
-  const emergencyFundMonthsValue = expense3mAvg > 0 ? liquidAssets / expense3mAvg : null
+  const emergencyFundMonthsValue = liquidAssets !== null && expense3mAvg > 0 ? liquidAssets / expense3mAvg : null
   // 총부채상환비율 = 월 부채상환액 / 월 총소득. 카드 결제는 별도 거래로 모델링되지 않아
   // 현재 추적 가능한 월 부채상환액 = loan_repayment 합(loanRepayment)으로 근사한다.
   const debtServiceRatioValue = income > 0 ? ratio(loanRepayment, income) : null
   const budgetUsageRateValue = totalBudget > 0 ? ratio(trackedExpense, totalBudget) : null
   const fixedCostRateValue = income > 0 ? ratio(recurringOutflowThisMonth, income) : null
-  const overBudgetCategories = categoryAnalysis.filter(row => row.overBudget && row.budgetRate !== null)
-  const highInterestLoanRow = loans.find(loan => loan.priority === 'high_interest' && loan.balance > 0)
-  const highInterestLoan = highInterestLoanRow
+  const overBudgetCategories = categoryAnalysis.filter(row => row.overBudget)
+  const highInterestLoanRow = loans.find(loan => loan.priority === 'high_interest')
+  const highInterestLoan = highInterestLoanRow && highInterestLoanRow.balance !== null
     ? { name: highInterestLoanRow.name, interestRate: highInterestLoanRow.interestRate, balance: highInterestLoanRow.balance }
     : null
   const nextPlannedTotal = nextBaseExpense + nextLoanPayments + nextWishlistAmount
@@ -1389,14 +1380,10 @@ export function buildMonthlyReport(input: MonthlyReportInput): MonthlyReport {
     loanAssets,
     reportDateKey,
     savingsGoals: savingsGoalsReport,
-    overBudgetCategories: overBudgetCategories.map(row => ({
-      name: row.name,
-      amount: row.amount,
-      budget: row.budget,
-      budgetRate: row.budgetRate ?? 0,
-    })),
+    overBudgetCategories,
   })
   const insights = buildInsights({
+    withinTotalBudget: trackedExpense <= totalBudget,
     hasActivity: income > 0 || outflow > 0,
     income,
     expense,
@@ -1424,6 +1411,9 @@ export function buildMonthlyReport(input: MonthlyReportInput): MonthlyReport {
       income,
       expense,
       loanRepayment,
+      loanPrincipal: loanRepayment - loanInterest,
+      loanInterest,
+      transferFees,
       outflow,
       balance,
       savingsRate,
@@ -1442,7 +1432,7 @@ export function buildMonthlyReport(input: MonthlyReportInput): MonthlyReport {
     categoryAnalysis,
     debtStrategy: {
       loans,
-      totalBalance: loans.reduce((sum, loan) => sum + loan.balance, 0),
+      totalBalance: sumKnown(loans.map(loan => loan.balance)),
       totalMonthlyPayment: loans.reduce((sum, loan) => sum + loan.monthlyPayment, 0),
       paidThisMonth: loans.reduce((sum, loan) => sum + loan.paidThisMonth, 0),
       interestThisMonth: loans.reduce((sum, loan) => sum + loan.interestThisMonth, 0),

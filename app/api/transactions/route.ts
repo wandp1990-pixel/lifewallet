@@ -1,7 +1,7 @@
 import { ownerApi, requestKey } from '@/lib/ledger-api'
 import { NextRequest, NextResponse } from 'next/server'
 import db, { initDb } from '@/lib/db'
-import { transactionRange } from '@/lib/transaction-range'
+import { transactionFilter } from '@/lib/transaction-range'
 import { ledgerWrite, withBalanceEffects } from '@/lib/ledger-service'
 import { saveNewTransaction } from './checkpoints'
 import { fail, ledgerDate } from '@/lib/ledger-errors'
@@ -13,21 +13,8 @@ export const dynamic = 'force-dynamic'
 
 async function handleGET(req: NextRequest) {
   const { searchParams } = new URL(req.url)
-  const range = transactionRange(searchParams)
-  const assetId = searchParams.get('asset_id')
-  const conditions: string[] = []
-  const args: string[] = []
-  if (assetId !== null) {
-    if (!assetId.trim()) fail('INVALID_INPUT', '자산을 확인해주세요.')
-    conditions.push('(asset_id=? OR from_asset_id=? OR to_asset_id=?)')
-    args.push(assetId, assetId, assetId)
-  }
-  if (range) {
-    conditions.push('date BETWEEN ? AND ?')
-    args.push(range.from, range.to)
-  }
+  const { where, args } = transactionFilter(searchParams)
   await initDb()
-  const where = conditions.length ? ' WHERE ' + conditions.join(' AND ') : ''
   const rows = await db.execute({
     sql: 'SELECT * FROM transactions' + where + ' ORDER BY date DESC, created_at DESC, id DESC',
     args,
@@ -66,7 +53,7 @@ async function handlePOST(req: NextRequest) {
     }, fields)
   })
   if (body.recurring_id !== undefined && result.duplicate)
-    await checkRecurringReplay(result, body.recurring_id, recurringMonth(body.date, body.month_start_day))
+    await checkRecurringReplay(result, body.recurring_id, recurringMonth(body.date, body.month_start_day), body.month_start_day)
   return NextResponse.json(result.transaction, { status: 201 })
 }
 

@@ -14,6 +14,7 @@ import type { Asset, Category, Transaction } from './types'
 import { ASSET_GROUP_ORDER } from './assetGroups'
 import { fail, ledgerDate, money, koreaToday } from './ledger-errors'
 import { MAX_WON } from './won-input'
+import { claimRecurringPeriod } from './recurring-periods'
 import { recurringMonth, requireMonthStartDay } from './recurring'
 
 type Data = Record<string, unknown>
@@ -136,6 +137,10 @@ function auditStatement(
     ],
   }
 }
+export function ledgerPayloadHash(operation: string, payload: Data) {
+  return createHash('sha256').update(canonical({ operation, payload })).digest('hex')
+}
+
 export async function ledgerWrite(
   operation: string,
   requestId: string,
@@ -147,7 +152,7 @@ export async function ledgerWrite(
       fields: ['request_id'],
     })
   await initDb()
-  const hash = createHash('sha256').update(canonical({ operation, payload })).digest('hex')
+  const hash = ledgerPayloadHash(operation, payload)
   let tx: LedgerTx | undefined
   for (let i = 0; !tx; i++) {
     try {
@@ -155,6 +160,9 @@ export async function ledgerWrite(
     } catch (error) {
       const code = (error as { code?: string }).code
       if (i >= 5 || !['SQLITE_BUSY', 'SQLITE_BUSY_SNAPSHOT'].includes(code ?? '')) throw error
+      // A failed BEGIN IMMEDIATE can leave the file adapter busy through COMMIT.
+      // Reopen only the idle local connection before retrying the lock.
+      if (db.protocol === 'file' && !process.env.TURSO_DATABASE_URL?.includes(':memory:')) await db.reconnect()
       await new Promise((resolve) => setTimeout(resolve, 25 * (i + 1)))
     }
   }
@@ -504,7 +512,7 @@ export async function saveTransaction(
 // month and releases its previous month in the same write as the balance changes.
 async function syncRecurringEntry(
   tx: LedgerTx, transactionId: string,
-  action: 'delete' | 'restore' | { date: string; startDay?: number },
+  action: 'delete' | { restoreDate: string } | { date: string; startDay?: number },
 ) {
   const { rows } = await tx.execute({
     sql: 'SELECT recurring_id,month,month_start_day FROM recurring_entries WHERE transaction_id=?',
@@ -512,35 +520,34 @@ async function syncRecurringEntry(
   })
   if (!rows.length) return false
   const { recurring_id, month, month_start_day } = rows[0]
-  let target = month
-  if (typeof action === 'object') {
+  const id = String(recurring_id)
+  if (typeof action === 'object' && 'date' in action) {
     const day = action.startDay ?? month_start_day
     if (day == null)
       fail('MISSING_INFORMATION', '이 반복 거래의 회계월 시작일을 확인해주세요.', { fields: ['month_start_day'] })
     requireMonthStartDay(day)
-    target = recurringMonth(action.date, day)
-    if (target !== month || day !== month_start_day) {
-      await tx.execute({
-        sql: 'UPDATE recurring_entries SET month=?,month_start_day=? WHERE transaction_id=?',
-        args: [target, day, transactionId],
-      })
-    }
-    if (target === month) return false
-  }
-  if (action !== 'delete') {
-    const claimed = await tx.execute({
-      sql: 'INSERT INTO recurring_applications (recurring_id,month) VALUES (?,?) ON CONFLICT DO NOTHING',
-      args: [recurring_id, target],
-    })
-    if (!claimed.rowsAffected)
-      fail('ALREADY_APPLIED', action === 'restore'
-        ? '해당 회계월의 반복 거래가 이미 적용되어 이 거래를 복구할 수 없습니다.'
-        : `${target} 회계월에 같은 반복 거래가 이미 있습니다. 다른 날짜를 선택해주세요.`)
-  }
-  if (action !== 'restore') {
+    const target = recurringMonth(action.date, day)
+    await claimRecurringPeriod(tx, id, target, day, { movingId: transactionId })
+    if (target === month && day === month_start_day) return false
     await tx.execute({
-      sql: 'DELETE FROM recurring_applications WHERE recurring_id=? AND month=?',
-      args: [recurring_id, month],
+      sql: 'UPDATE recurring_entries SET month=?,month_start_day=? WHERE transaction_id=?',
+      args: [target, day, transactionId],
+    })
+    if (target === month) return true
+  } else if (action !== 'delete') {
+    // An old link without a cutoff can still collide on its exact date.
+    const day = month_start_day == null ? undefined : Number(month_start_day)
+    await claimRecurringPeriod(tx, id, String(month), day, {
+      legacyRestoreDate: day === undefined ? action.restoreDate : undefined,
+    })
+  }
+  if (action === 'delete' || 'date' in action) {
+    // A second live entry can still need this label after a cutoff change.
+    await tx.execute({
+      sql: `DELETE FROM recurring_applications WHERE recurring_id=? AND month=?
+            AND NOT EXISTS (SELECT 1 FROM recurring_entries e
+              JOIN transactions t ON t.id=e.transaction_id WHERE e.recurring_id=? AND e.month=?)`,
+      args: [id, month, id, month],
     })
   }
   await tx.execute({
@@ -598,7 +605,7 @@ export async function restoreTransaction(tx: LedgerTx, requestId: string, auditI
   })
   if (superseded.rows.length)
     fail('CONFLICT', '이후에 다시 삭제된 반복 거래입니다. 가장 최근 삭제 이력을 확인해주세요.')
-  await syncRecurringEntry(tx, old.id, 'restore')
+  await syncRecurringEntry(tx, old.id, { restoreDate: old.date })
   const included: string[] = [],
     excluded: string[] = []
   for (const [id, applied] of Object.entries(old.balance_effects ?? {})) {

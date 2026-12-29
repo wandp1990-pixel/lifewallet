@@ -8,7 +8,7 @@ async function main() {
   assert.deepEqual([-1000, 0, 1000].map(formatNetFlow), ['-1,000원', '0원', '+1,000원'])
   const affected = (key: unknown) => affectedLedgerQuery(key, { transactions: true })
   for (const key of ['/api/transactions?from=2025-01-01&to=2025-12-31', '/api/transactions/detail',
-    '/api/report?year=2025&month=1', ['asset-history', 'bank', '', 0]]) assert.ok(affected(key))
+    '/api/summary?year=2025&month=1&asset_id=bank', '/api/report?year=2025&month=1', ['asset-history', 'bank', '', 0]]) assert.ok(affected(key))
   for (const key of ['/api/recurring', '/api/report/ai?year=2025&month=1', '/api/memos', undefined, ['other']]) {
     assert.equal(affected(key), false)
   }
@@ -61,6 +61,35 @@ async function main() {
   await loader.refreshWishlist()
   assert.deepEqual(calls.slice(beforeGoalRefresh), ['/api/savings', '/api/wishlist'])
   loader.dispose()
+
+  // A tab update must fetch both budget inputs, even while unrelated data is offline.
+  const reads: ((rows: unknown[]) => void)[] = []
+  const budgetState: Partial<StoreState> = {}
+  const budgetLoader = createStoreLoader(path => {
+    assert.ok(path === '/api/categories' || path === '/api/budget')
+    return new Promise(resolve => reads.push(resolve))
+  }, patch => Object.assign(budgetState, patch))
+  const older = budgetLoader.refreshBudgets()
+  const newer = budgetLoader.refreshBudgets()
+  reads[2]([{ id: 'food' }])
+  reads[3]([{ amount: 200 }])
+  assert.equal((await newer)?.budgets[0].amount, 200)
+  reads[0]([])
+  reads[1]([{ amount: 100 }])
+  assert.equal(await older, null)
+  assert.equal(budgetState.budgets?.[0].amount, 200)
+  assert.equal(budgetState.categories?.[0].id, 'food')
+  budgetLoader.dispose()
+
+  const partial = createStoreLoader(async path => {
+    if (path === '/api/budget' || path === '/api/memos') throw new Error('offline')
+    return []
+  }, patch => Object.assign(budgetState, patch))
+  await partial.refresh()
+  assert.equal(await partial.refreshBudgets(), null)
+  assert.equal(budgetState.budgets?.[0].amount, 200)
+  assert.deepEqual(budgetState.failedLoads, ['budgets', 'memos'])
+  partial.dispose()
 
   // Older balance reads finishing after a newer read or save cannot replace it.
   const pending: ((rows: unknown[]) => void)[] = []
