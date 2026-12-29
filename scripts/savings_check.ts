@@ -20,7 +20,8 @@ async function main() {
   const { default: db } = await import('../lib/db')
   const { GET, POST } = await import('../app/api/savings/route')
   const { PATCH, DELETE } = await import('../app/api/savings/[id]/route')
-  const request = (method: string, body?: unknown, key?: string) => new NextRequest('http://localhost/api/savings', {
+  const { PATCH: editAsset, DELETE: deleteAsset } = await import('../app/api/assets/[id]/route')
+  const request = (method: string, body?: unknown, key?: string, path = 'savings') => new NextRequest('http://localhost/api/' + path, {
     method,
     headers: {
       authorization: 'Bearer ' + process.env.WORK_MCP_TOKEN, 'Content-Type': 'application/json',
@@ -53,7 +54,36 @@ async function main() {
     }
     assert.equal((await POST(request('POST', { name: 'no amount' }))).status, 400)
     assert.deepEqual(await list(), [goal])
-    const changes = { current_amount: 1100, asset_id: '', target_date: '' }
+
+    // The manually entered amount belongs to the goal throughout account changes.
+    const target = { target_amount: 900, target_date: '2029-12-31' }
+    const revised = { ...goal, ...target }
+    assert.deepEqual(await (await patch({ previous: goal, ...target })).json(), revised)
+    await db.execute("INSERT INTO assets (id,group_type,name,balance) VALUES ('other','savings','other',5000)")
+    const move = () => patch({ previous: revised, asset_id: 'other' }, 'move-goal')
+    const linked = { ...revised, asset_id: 'other' }
+    assert.deepEqual(await (await move()).json(), linked)
+    const account = { params: Promise.resolve({ id: 'other' }) }
+    const assetRequest = (method: string, fields: object) => request(method, fields, undefined, 'assets/other')
+    const renamed = await (await editAsset(assetRequest('PATCH', { name: 'renamed', balance: 8000 }), account)).json()
+    assert.equal(renamed.name, 'renamed')
+    assert.equal(renamed.balance, 8000)
+    assert.deepEqual(await list(), [linked])
+    const hidden = await (await editAsset(assetRequest('PATCH', { previous: renamed, visible: false }), account)).json()
+    assert.equal(hidden.visible, false)
+    assert.deepEqual(await list(), [linked])
+
+    assert.equal((await deleteAsset(assetRequest('DELETE', { previous: hidden }), account)).status, 200)
+    const detached = { ...linked, asset_id: '' }
+    assert.deepEqual(await list(), [detached])
+    const stale = await patch({ previous: linked, asset_id: 'other', current_amount: 8000 })
+    assert.equal((await stale.json()).error_detail.code, 'CONFLICT')
+    const missing = await patch({ previous: detached, asset_id: 'other' })
+    assert.equal((await missing.json()).error_detail.code, 'INVALID_TARGET')
+    assert.deepEqual(await (await move()).json(), detached)
+    assert.deepEqual(await list(), [detached])
+
+    const changes = { target_amount: goal.target_amount, current_amount: 1100, asset_id: '', target_date: '' }
     assert.deepEqual(await (await patch(changes)).json(), { ...goal, ...changes })
     const latest = { ...goal, ...changes }
     assert.deepEqual(await list(), [latest])
@@ -93,7 +123,7 @@ async function main() {
     assert.equal((await db.execute('SELECT balance FROM assets')).rows[0].balance, 3500)
     const receipts = (await db.execute('SELECT response_json FROM ledger_requests')).rows
     assert.doesNotMatch(JSON.stringify(receipts), /private memo/)
-    console.log('Savings goal validation, stale edit/delete, compatibility and retry checks passed')
+    console.log('Savings goal validation, asset links, stale edit/delete, compatibility and retry checks passed')
   } finally {
     db.close()
     await rm(dir, { recursive: true, force: true })

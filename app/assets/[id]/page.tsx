@@ -6,7 +6,7 @@ import { useLedgerRequest } from '@/lib/use-ledger-request'
 import { assetHistory, historyChange } from '@/lib/assetHistory'
 import { useRouter } from 'next/navigation'
 import { ChevronLeft, Pencil } from 'lucide-react'
-import { savingsDayLabel, savingsProgress } from '@/lib/savings'
+import { savingsDayLabel, savingsAmountLabel, savingsAmounts } from '@/lib/savings'
 import { useStore } from '@/lib/store'
 import { formatAmount, formatBalance, formatDate, formatNetFlow } from '@/lib/utils'
 import { assetBalanceDelta, estimateLoanPayoff, getDebtBalance, getLoanRepaymentPrincipal, isDebtAssetType } from '@/lib/finance'
@@ -108,7 +108,7 @@ function LoanDetail({ asset, transactions }: DetailProps) {
 }
 
 function SavingsDetail({ asset, transactions }: DetailProps) {
-  const { savingsGoals } = useStore()
+  const { savingsGoals, failedLoads } = useStore()
   const router = useRouter()
   const linkedGoals = savingsGoals.filter(g => g.asset_id === asset.id)
 
@@ -125,17 +125,20 @@ function SavingsDetail({ asset, transactions }: DetailProps) {
             + 목표 추가
           </button>
         </div>
-        {linkedGoals.length === 0 ? (
+        {failedLoads.includes('savingsGoals') ? (
+          <p className="px-4 py-4 text-sm text-[var(--color-text-sub)]">저축 목표를 불러오지 못했습니다.</p>
+        ) : linkedGoals.length === 0 ? (
           <div className="px-4 py-6 text-center text-sm text-[var(--color-text-sub)]">
             연결된 저축 목표가 없습니다
           </div>
         ) : (
           linkedGoals.map(goal => {
-            const pct = savingsProgress(goal.current_amount, goal.target_amount)
+            const amounts = savingsAmounts(goal)
+            const pct = amounts.progress
             return (
               <div key={goal.id} className="px-4 py-3 border-b border-[var(--color-border)] last:border-b-0 space-y-2">
                 <div className="flex items-center justify-between">
-                  <p className="text-sm font-medium text-[var(--color-text)]">{goal.name}</p>
+                  <p className="min-w-0 truncate text-sm font-medium text-[var(--color-text)]">{goal.name}</p>
                   {goal.target_date && (
                     <p className="text-xs text-[var(--color-text-sub)]">
                       {savingsDayLabel(goal.target_date)}
@@ -145,10 +148,11 @@ function SavingsDetail({ asset, transactions }: DetailProps) {
                 <div className="h-1.5 rounded-full bg-[var(--color-border)] overflow-hidden">
                   <div className="h-full rounded-full bg-[var(--color-primary)] transition-all" style={{ width: `${pct}%` }} />
                 </div>
-                <div className="flex justify-between text-xs text-[var(--color-text-sub)]">
+                <div className="flex flex-wrap justify-between gap-x-2 text-xs text-[var(--color-text-sub)]">
                   <span>{formatAmount(goal.current_amount)}원</span>
                   <span>{pct}% / {formatAmount(goal.target_amount)}원</span>
                 </div>
+                <p className="text-xs tabular-nums text-[var(--color-text-sub)]">{savingsAmountLabel(amounts)}</p>
               </div>
             )
           })

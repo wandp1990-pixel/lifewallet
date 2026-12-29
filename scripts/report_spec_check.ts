@@ -376,5 +376,47 @@ console.log('20차 빈 달과 회계월 경계')
     !over.insights.strengths.some(s => s.title === '예산 모두 준수'))
 }
 
+console.log('저축 목표별 달성액, 기한, 연결 계좌')
+{
+  const a = asset({ id: 'sav', group_type: 'savings', savings_tracking: true })
+  const b = asset({ ...a, id: 'second', visible: false })
+  const goal = { id: 'g', name: '교육', target_amount: 100000, current_amount: 50000, target_date: '2025-01-25', asset_id: 'sav', memo: '', created_at: '' }
+  const done = { ...goal, id: 'done', name: '여행', current_amount: 150000, target_date: '2024-12-01' }
+  const input = baseInput({
+    year: 2024, month: 12, monthStartDay: 25,
+    assets: [a, b], savingsGoals: [done, goal],
+    transactions: [tx({ date: '2025-01-05', type: 'income', asset_id: 'sav', amount: 36000 }),
+      tx({ date: '2025-01-06', type: 'income', asset_id: 'second', amount: 9000 })],
+  })
+  const totals = buildMonthlyReport(input).savingsSummary
+  const [over, under] = totals.goals
+  check('초과액을 다른 목표에 배정하지 않고 실제 합계 보존', totals.progress === 75 && totals.totalCurrent === 200000 &&
+    totals.totalTarget === 200000 && totals.totalExcess === 50000 && totals.totalRemaining === 50000, totals)
+  check('초과 달성은 100%와 초과액, 기한이 지나도 달성 유지', over.status === 'achieved' && over.progress === 100 &&
+    over.excessAmount === 50000 && over.remainingAmount === 0 && over.simulationHint === null, over)
+  check('남은 목표만 연결 계좌의 순증감액 배분', under.monthlyPace === 36000 && under.requiredMonthlySavings === 25000 && under.status === 'on_track')
+  const edited = { ...goal, target_amount: 200000, target_date: '2025-02-25', asset_id: b.id }
+  const changed = buildMonthlyReport({ ...input, savingsGoals: [done, edited] })
+  const g = changed.savingsSummary.goals[1]
+  check('집계 제외 계좌로 변경 시 수기 입력액 보존, 개별 저축 속도 갱신', g.progress === 25 && g.currentAmount === 50000 &&
+    g.monthlyPace === 9000 && g.requiredMonthlySavings === 50000 && g.remainingAmount === 150000 && g.status === 'behind', g)
+  check('저축 안내는 목표별 속도 기준', changed.insights.actions.some(row => row.title.includes('교육') && row.detail?.includes('9,000원')))
+  const one = (overrides: Partial<typeof goal>) => buildMonthlyReport({ ...input, savingsGoals: [{ ...goal, ...overrides }] }).savingsSummary.goals[0]
+  const overdue = one({ target_date: '2025-01-23', current_amount: 99999 })
+  check('지난 기한에는 달성 가능 안내를 생략하고 1원 부족 시 99%', overdue.progress === 99 && overdue.status === 'overdue' &&
+    overdue.requiredMonthlySavings === null && overdue.simulationHint === null && overdue.remainingAmount === 1, overdue)
+  const onDay = one({ target_date: '2025-01-24' })
+  check('회계월 마지막 날 기한은 포함', onDay.requiredMonthlySavings === 50000 && onDay.status === 'at_risk')
+  const exact = one({ current_amount: 100000 })
+  check('정확히 달성하면 잔여와 초과 모두 0', exact.progress === 100 && exact.remainingAmount === 0 && exact.excessAmount === 0)
+  const unlinked = one({ target_date: '', asset_id: '' })
+  check('기한과 연결 해제 시 전체 평균 사용', unlinked.status === 'no_deadline' && unlinked.requiredMonthlySavings === null && unlinked.monthlyPace === 45000)
+  for (const type of ['income', 'expense'] as const) {
+    const shared = buildMonthlyReport({ ...input, transactions: [tx({ type, asset_id: 'sav', amount: 1 })],
+      savingsGoals: [goal, { ...goal, id: 'g2' }, { ...goal, id: 'g3' }] }).savingsSummary
+    check('공유 계좌 ' + type + ' 1원 배분 합계 보존', shared.goals.reduce((v, x) => v + x.monthlyPace, 0) === shared.avgMonthlySavings)
+  }
+}
+
 console.log(`\n결과: ${pass} pass / ${fail} fail`)
 process.exit(fail === 0 ? 0 : 1)

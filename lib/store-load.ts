@@ -76,7 +76,7 @@ export function createStoreLoader(
   return {
     refresh: async () => { await load(failed.size ? [...failed] : undefined) },
     refreshAssets: async () => { await load(['assets']) },
-    refreshSavingsGoals: async () => { await load(['savingsGoals']) },
+    refreshSavingsGoals: async () => { await load(['assets', 'savingsGoals']) },
     refreshWishlist: async () => { await load(['wishlist']) },
     async refreshBudgets(): Promise<BudgetData | null> {
       const patch = await load(['categories', 'budgets'])

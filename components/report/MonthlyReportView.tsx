@@ -5,7 +5,7 @@ import type { ReactNode } from 'react'
 import useSWR from 'swr'
 import { AlertTriangle, ChevronDown, ChevronLeft, ChevronRight, CircleDollarSign, Landmark, PieChart as PieChartIcon, PiggyBank, Scale, Sparkles, Target, WalletCards } from 'lucide-react'
 import { PieChart, Pie, Cell, ResponsiveContainer, ComposedChart, Area, Bar, XAxis, YAxis, Tooltip, CartesianGrid } from 'recharts'
-import { savingsProgress } from '@/lib/savings'
+import { savingsAmountLabel } from '@/lib/savings'
 import { fetcher } from '@/lib/fetcher'
 import { useLedgerMonth } from '@/lib/use-ledger-month'
 import type { MonthlyReport } from '@/lib/report'
@@ -612,25 +612,28 @@ const SAVINGS_STATUS: Record<MonthlyReport['savingsSummary']['goals'][number]['s
   at_risk: { text: 'text-[var(--color-warning)]', bar: 'bg-[var(--color-warning)]', label: '주의' },
   behind: { text: 'text-[var(--color-expense)]', bar: 'bg-[var(--color-expense)]', label: '부족' },
   achieved: { text: 'text-[var(--color-income)]', bar: 'bg-[var(--color-income)]', label: '달성' },
+  overdue: { text: 'text-[var(--color-expense)]', bar: 'bg-[var(--color-expense)]', label: '기한 지남' },
   no_deadline: null,
 }
 
 function SavingsSummary({ report }: { report: MonthlyReport }) {
   const s = report.savingsSummary
-  const progress = savingsProgress(s.totalCurrent, s.totalTarget)
+  const progress = s.progress
   const summary = s.goals.length === 0 ? '목표 없음' : `${s.goals.length}목표 · 달성 ${formatPercent(progress, 0)}`
   return (
     <Section title="저축 현황" summary={summary}>
       <div className="px-4 py-4 md:px-5">
         <Metric label="목표 합계" value={`${formatAmount(report.savingsSummary.totalTarget)}원`} />
-        <Metric label="현재 달성" value={`${formatAmount(report.savingsSummary.totalCurrent)}원`} className="mt-3" />
+        <Metric label="직접 입력한 저축 합계" value={`${formatAmount(s.totalCurrent)}원`} className="mt-3" />
+        <Metric label="남은 금액" value={`${formatAmount(s.totalRemaining)}원`} className="mt-3" />
+        {s.totalExcess > 0 && <Metric label="목표별 초과액 합계" value={`${formatAmount(s.totalExcess)}원`} className="mt-3" />}
         <Metric label="현 페이스 (월 평균 저축)" value={formatSignedAmount(report.savingsSummary.avgMonthlySavings)} className="mt-3" />
       </div>
       <div className="divide-y divide-[var(--color-border)]">
         {report.savingsSummary.goals.length === 0 ? (
           <p className="px-4 py-8 text-center text-sm text-[var(--color-text-sub)] md:px-5">등록된 저축 목표가 없습니다.</p>
         ) : report.savingsSummary.goals.map(goal => {
-          const percent = savingsProgress(goal.currentAmount, goal.targetAmount)
+          const percent = goal.progress
           const status = SAVINGS_STATUS[goal.status]
           const barColor = status?.bar ?? 'bg-[var(--color-income)]'
           return (
@@ -648,8 +651,16 @@ function SavingsSummary({ report }: { report: MonthlyReport }) {
                 <div className={cn('h-full', barColor)} style={{ width: `${percent}%` }} />
               </div>
               <p className="mt-2 text-[12px] text-[var(--color-text-sub)]">
-                남은 금액 {formatAmount(goal.remainingAmount)}원
-                {goal.requiredMonthlySavings !== null ? ` · 월 ${formatAmount(goal.requiredMonthlySavings)}원 필요` : ''}
+                {savingsAmountLabel(goal)}
+                {goal.targetDate && ` · 목표일 ${goal.targetDate}`}
+              </p>
+              {goal.requiredMonthlySavings !== null && (
+                <p className="mt-1 text-xs text-[var(--color-text-sub)]">
+                  월 {formatAmount(goal.requiredMonthlySavings)}원 필요 · 현재 월 {formatSignedAmount(goal.monthlyPace)}
+                </p>
+              )}
+              <p className="sr-only">
+                저축액 {formatAmount(goal.currentAmount)}원, 목표액 {formatAmount(goal.targetAmount)}원
               </p>
               {goal.simulationHint && (
                 <p className="mt-1 text-[12px] font-medium text-[var(--color-text-body)]">💡 {goal.simulationHint}</p>
