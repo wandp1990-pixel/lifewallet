@@ -59,7 +59,7 @@ async function main() {
   const beforeGoalRefresh = calls.length
   await loader.refreshSavingsGoals()
   await loader.refreshWishlist()
-  assert.deepEqual(calls.slice(beforeGoalRefresh), ['/api/savings', '/api/wishlist'])
+  assert.deepEqual(calls.slice(beforeGoalRefresh), ['/api/assets', '/api/savings', '/api/wishlist'])
   loader.dispose()
 
   // A tab update must fetch both budget inputs, even while unrelated data is offline.
@@ -90,6 +90,22 @@ async function main() {
   assert.equal(budgetState.budgets?.[0].amount, 200)
   assert.deepEqual(budgetState.failedLoads, ['budgets', 'memos'])
   partial.dispose()
+
+  // A late edit response must not restore the link after the account is deleted.
+  const linkedReads: ((rows: unknown[]) => void)[] = []
+  const linkedState: Partial<StoreState> = {}
+  const linked = createStoreLoader(() => new Promise(resolve => linkedReads.push(resolve)), patch => Object.assign(linkedState, patch))
+  const edit = linked.refreshSavingsGoals()
+  const detach = linked.refreshSavingsGoals()
+  linkedReads[2]([])
+  linkedReads[3]([{ id: 'goal', asset_id: '', current_amount: 80000 }])
+  await detach
+  linkedReads[0]([{ id: 'a' }])
+  linkedReads[1]([{ id: 'goal', asset_id: 'a', current_amount: 50000 }])
+  await edit
+  assert.deepEqual(linkedState.assets, [])
+  assert.deepEqual(linkedState.savingsGoals, [{ id: 'goal', asset_id: '', current_amount: 80000 }])
+  linked.dispose()
 
   // Older balance reads finishing after a newer read or save cannot replace it.
   const pending: ((rows: unknown[]) => void)[] = []

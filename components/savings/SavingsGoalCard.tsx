@@ -5,7 +5,7 @@ import { MoreHorizontal, Trash2, Pencil } from 'lucide-react'
 import { useStore } from '@/lib/store'
 import { formatAmount } from '@/lib/utils'
 import type { SavingsGoal } from '@/lib/types'
-import { savingsDayLabel, savingsProgress } from '@/lib/savings'
+import { savingsDayLabel, savingsAmounts, savingsAmountLabel } from '@/lib/savings'
 
 interface Props {
   goal: SavingsGoal
@@ -14,9 +14,10 @@ interface Props {
 }
 
 export default function SavingsGoalCard({ goal, onEdit, onDelete }: Props) {
-  const { assets } = useStore()
+  const { assets, failedLoads } = useStore()
   const [menuOpen, setMenuOpen] = useState(false)
-  const pct = savingsProgress(goal.current_amount, goal.target_amount)
+  const amounts = savingsAmounts(goal)
+  const pct = amounts.progress
   const linkedAsset = assets.find(a => a.id === goal.asset_id)
 
   return (
@@ -24,12 +25,16 @@ export default function SavingsGoalCard({ goal, onEdit, onDelete }: Props) {
       <div className="flex items-start justify-between">
         <div className="flex-1 min-w-0">
           <p className="text-[15px] font-semibold text-[var(--color-text)] truncate">{goal.name}</p>
-          <div className="flex items-center gap-2 mt-0.5">
+          <div className="flex flex-wrap items-center gap-2 mt-0.5">
             {goal.target_date && (
               <span className="text-xs text-[var(--color-text-sub)]">{savingsDayLabel(goal.target_date)}</span>
             )}
-            {linkedAsset && (
-              <span className="text-xs text-[var(--color-primary)] bg-[var(--color-primary-subtle)] px-1.5 py-0.5 rounded-full">{linkedAsset.name}</span>
+            {goal.asset_id && (
+              <span className="max-w-full break-all rounded-lg bg-[var(--color-primary-subtle)] px-1.5 py-0.5 text-xs text-[var(--color-primary)]">
+                {failedLoads.includes('assets') || !linkedAsset
+                  ? '연결 자산 확인 필요'
+                  : linkedAsset.name + (linkedAsset.visible ? '' : ' · 집계 제외')}
+              </span>
             )}
           </div>
         </div>
@@ -64,7 +69,7 @@ export default function SavingsGoalCard({ goal, onEdit, onDelete }: Props) {
       </div>
 
       <div>
-        <div className="flex justify-between text-sm mb-1.5">
+        <div className="flex flex-wrap justify-between gap-x-2 text-sm mb-1.5 tabular-nums">
           <span className="font-semibold text-[var(--color-text)]">{formatAmount(goal.current_amount)}원</span>
           <span className="text-[var(--color-text-sub)]">{pct}% / {formatAmount(goal.target_amount)}원</span>
         </div>
@@ -74,6 +79,7 @@ export default function SavingsGoalCard({ goal, onEdit, onDelete }: Props) {
             style={{ width: `${pct}%` }}
           />
         </div>
+        <p className="mt-2 text-xs tabular-nums text-[var(--color-text-sub)]">{savingsAmountLabel(amounts)}</p>
       </div>
     </div>
   )

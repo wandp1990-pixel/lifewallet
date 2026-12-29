@@ -4,7 +4,7 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from '
 import { useSWRConfig } from 'swr'
 import { affectedLedgerQuery, isDeletedAsset, type AssetFailure, type LedgerChange } from './ledger-cache'
 import { createStoreLoader, type BudgetData, type StoreKey, type StoreState } from './store-load'
-import type { Category, Asset, SavingsGoal, WishlistItem, Memo } from './types'
+import type { Category, Asset, WishlistItem, Memo } from './types'
 
 interface StoreActions {
   refreshAssets: () => Promise<void>
@@ -24,10 +24,7 @@ interface StoreActions {
 
   refreshBudgets: (notifyTabs?: boolean) => Promise<BudgetData | null>
 
-  refreshSavingsGoals: () => Promise<void>
-  addSavingsGoal: (g: SavingsGoal) => void
-  updateSavingsGoal: (g: SavingsGoal) => void
-  deleteSavingsGoal: (id: string) => void
+  refreshSavingsGoals: (notifyTabs?: boolean) => Promise<void>
 
   refreshWishlist: () => Promise<void>
   addWishlistItem: (w: WishlistItem) => void
@@ -43,10 +40,12 @@ interface StoreActions {
 
 const StoreContext = createContext<(StoreState & StoreActions) | null>(null)
 const BUDGET_SYNC_KEY = 'lw_budget_changed'
+const SAVINGS_SYNC_KEY = 'lw_savings_changed'
+const ASSET_SYNC_KEY = 'lw_assets_changed'
 
 // Only a change signal crosses tabs. Amounts and category names stay out of storage.
-function notifyBudgetTabs() {
-  try { localStorage.setItem(BUDGET_SYNC_KEY, crypto.randomUUID()) } catch { /* storage may be disabled */ }
+function notifyTabs(key: string) {
+  try { localStorage.setItem(key, crypto.randomUUID()) } catch { /* storage may be disabled */ }
 }
 
 // 일시적 실패(Turso 콜드스타트·순간 네트워크 끊김)를 짧은 재시도로 흡수한다.
@@ -91,10 +90,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     function sync(event: Event) {
-      if (event instanceof StorageEvent && event.key !== BUDGET_SYNC_KEY) return
       if (event instanceof PageTransitionEvent && !event.persisted) return
-      void loader.refreshBudgets()
-      void mutate(key => affectedLedgerQuery(key, {}), undefined, { revalidate: true })
+      const key = event instanceof StorageEvent ? event.key : null
+      if (key && ![BUDGET_SYNC_KEY, SAVINGS_SYNC_KEY, ASSET_SYNC_KEY].includes(key)) return
+      if (!key || key === BUDGET_SYNC_KEY) void loader.refreshBudgets()
+      if (key !== BUDGET_SYNC_KEY) void loader.refreshSavingsGoals()
+      const impact = !key || key === ASSET_SYNC_KEY ? { transactions: true, recurring: true } : {}
+      void mutate(query => affectedLedgerQuery(query, impact), undefined, { revalidate: true })
     }
     window.addEventListener('storage', sync)
     window.addEventListener('online', sync)
@@ -118,7 +120,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   function change(keys: StoreKey[], update: (s: StoreState) => StoreState, impact: LedgerChange = {}) {
     setState(update)
     loader.changed(keys)
-    if (keys.includes('categories')) notifyBudgetTabs()
+    if (keys.includes('categories')) notifyTabs(BUDGET_SYNC_KEY)
+    if (keys.includes('assets')) notifyTabs(ASSET_SYNC_KEY)
     if (keys.some(key => key !== 'memos')) invalidate(impact)
   }
 
@@ -157,18 +160,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       { transactions: !!deletedIds.length, recurring: !!deletedIds.length },
     ),
 
-    refreshBudgets: (notifyTabs = false) => {
-      if (notifyTabs) notifyBudgetTabs()
+    refreshBudgets: (notify = false) => {
+      if (notify) notifyTabs(BUDGET_SYNC_KEY)
       invalidate({})
       return loader.refreshBudgets()
     },
 
-    refreshSavingsGoals: loader.refreshSavingsGoals,
-    addSavingsGoal: (g) => change(['savingsGoals'], s => ({
-      ...s, savingsGoals: [...s.savingsGoals.filter(item => item.id !== g.id), g],
-    })),
-    updateSavingsGoal: (g) => change(['savingsGoals'], s => ({ ...s, savingsGoals: s.savingsGoals.map(x => x.id === g.id ? g : x) })),
-    deleteSavingsGoal: (id) => change(['savingsGoals'], s => ({ ...s, savingsGoals: s.savingsGoals.filter(x => x.id !== id) })),
+    // A write response may arrive after another tab edits the goal or deletes its asset.
+    // Read both collections together instead of applying an old response to local state.
+    refreshSavingsGoals: (notify = false) => {
+      if (notify) notifyTabs(SAVINGS_SYNC_KEY)
+      invalidate({})
+      return loader.refreshSavingsGoals()
+    },
 
     refreshWishlist: loader.refreshWishlist,
     addWishlistItem: (w) => change(['wishlist'], s => ({ ...s, wishlist: [...s.wishlist.filter(item => item.id !== w.id), w] })),

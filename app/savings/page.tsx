@@ -5,14 +5,14 @@ import { Plus, PiggyBank } from 'lucide-react'
 import { useStore } from '@/lib/store'
 import { useLedgerRequest } from '@/lib/use-ledger-request'
 import ConfirmDialog from '@/components/ui/ConfirmDialog'
-import { savingsProgress } from '@/lib/savings'
+import { savingsTotals } from '@/lib/savings'
 import { formatAmount } from '@/lib/utils'
 import SavingsGoalCard from '@/components/savings/SavingsGoalCard'
 import SavingsGoalForm from '@/components/savings/SavingsGoalForm'
 import type { SavingsGoal } from '@/lib/types'
 
 export default function SavingsPage() {
-  const { savingsGoals, ready, deleteSavingsGoal, refreshSavingsGoals } = useStore()
+  const { savingsGoals, ready, failedLoads, refreshSavingsGoals } = useStore()
   const request = useLedgerRequest()
   const [deleteTarget, setDeleteTarget] = useState<SavingsGoal | null>(null)
   const [deleting, setDeleting] = useState(false)
@@ -29,9 +29,8 @@ export default function SavingsPage() {
     })
   }, [savingsGoals])
 
-  const totalCurrent = savingsGoals.reduce((s, g) => s + g.current_amount, 0)
-  const totalTarget = savingsGoals.reduce((s, g) => s + g.target_amount, 0)
-  const totalPct = savingsProgress(totalCurrent, totalTarget)
+  const { totalCurrent, totalTarget, totalRemaining, totalExcess, progress } = savingsTotals(savingsGoals)
+  const unavailable = failedLoads.includes('savingsGoals')
 
   function openEdit(goal: SavingsGoal) {
     setEditing(goal)
@@ -60,7 +59,7 @@ export default function SavingsPage() {
           ? data.error : '목표 삭제를 확인하지 못했습니다. 다시 시도해 주세요.')
         return
       }
-      deleteSavingsGoal(deleteTarget.id)
+      await refreshSavingsGoals(true)
       setDeleteTarget(null)
     } catch {
       setDeleteError('삭제 결과를 확인하지 못했습니다. 다시 시도해 주세요.')
@@ -84,8 +83,9 @@ export default function SavingsPage() {
         <div className="flex items-center justify-between">
           <h1 className="text-xl font-bold text-[var(--color-text)]">저축 목표</h1>
           <button
+            disabled={unavailable}
             onClick={() => { setEditing(null); setFormOpen(true) }}
-            className="flex h-11 items-center gap-1.5 rounded-xl bg-[var(--color-primary)] px-4 text-sm font-semibold text-white"
+            className="disabled:opacity-50 flex h-11 items-center gap-1.5 rounded-xl bg-[var(--color-primary)] px-4 text-sm font-semibold text-white"
           >
             <Plus size={16} />
             목표 추가
@@ -93,9 +93,9 @@ export default function SavingsPage() {
         </div>
 
         {/* 요약 카드 */}
-        {savingsGoals.length > 0 && (
+        {!unavailable && savingsGoals.length > 0 && (
           <div className="bg-[var(--color-surface)] border border-[var(--color-border)] rounded-2xl p-4 space-y-3">
-            <div className="flex justify-between items-baseline">
+            <div className="flex flex-wrap justify-between items-baseline gap-x-2 break-all">
               <div>
                 <p className="text-xs text-[var(--color-text-sub)] mb-0.5">목표별 저축 합계</p>
                 <p className="text-2xl font-bold text-[var(--color-text)] tabular-nums">{formatAmount(totalCurrent)}원</p>
@@ -108,23 +108,29 @@ export default function SavingsPage() {
             <div>
               <div className="flex justify-between text-xs text-[var(--color-text-sub)] mb-1">
                 <span>전체 달성률</span>
-                <span>{totalPct}%</span>
+                <span>{progress}%</span>
               </div>
               <div className="h-2.5 rounded-full bg-[var(--color-surface-sub)] overflow-hidden">
                 <div
                   className="h-full rounded-full bg-[var(--color-primary)] transition-all duration-300"
-                  style={{ width: `${totalPct}%` }}
+                  style={{ width: `${progress}%` }}
                 />
               </div>
-              <p className="text-[11px] text-[var(--color-text-placeholder)] mt-2">
-                같은 자산을 여러 목표에 연결하면 실제 보유 현금보다 크게 보일 수 있어요.
+              <div className="mt-2 flex flex-wrap justify-between gap-1 text-xs tabular-nums text-[var(--color-text-body)]">
+                <span>남은 금액 {formatAmount(totalRemaining)}원</span>
+                {totalExcess > 0 && <span className="text-[var(--color-income)]">초과 {formatAmount(totalExcess)}원</span>}
+              </div>
+              <p className="mt-2 text-xs text-[var(--color-text-sub)]">
+                직접 입력한 금액의 합계입니다. 초과액은 다른 목표의 달성률에 반영되지 않습니다.
               </p>
             </div>
           </div>
         )}
 
         {/* 목표 목록 */}
-        {savingsGoals.length === 0 ? (
+        {unavailable ? (
+          <p className="text-sm text-[var(--color-text-sub)]">저축 목표를 불러오지 못했습니다.</p>
+        ) : savingsGoals.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-16 gap-4">
             <div className="w-14 h-14 rounded-full bg-[var(--color-surface-sub)] flex items-center justify-center">
               <PiggyBank size={28} className="text-[var(--color-text-placeholder)]" />
@@ -157,7 +163,7 @@ export default function SavingsPage() {
         onConfirm={handleDelete}
         onClose={() => { setDeleteError(''); setDeleteTarget(null) }}
       />
-      <SavingsGoalForm open={formOpen} onClose={handleClose} editing={editing} />
+      <SavingsGoalForm open={formOpen} onClose={handleClose} editing={editing} onReload={setEditing} />
     </>
   )
 }

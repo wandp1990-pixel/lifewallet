@@ -4,7 +4,8 @@ import { assetBalanceDelta, estimateLoanPayoff, getDebtBalance, getExpenseAmount
 import { validDate } from './ledger-errors'
 import { getDisplayMonth, getMonthRange } from './monthStart'
 import type { Asset, AssetGroupType, Budget, Category, Essentiality, RecurringTransaction, SavingsGoal, Transaction, WishlistItem } from './types'
-import { formatAmount } from './utils'
+import { formatAmount, todayStr } from './utils'
+import { savingsAmounts, savingsTotals } from './savings'
 
 // 유동자산(비상자금 분자) 그룹 타입 — 즉시 인출 가능한 현금성. (REPORT_SPEC §5a)
 const LIQUID_GROUP_TYPES: AssetGroupType[] = ['cash', 'bank', 'savings']
@@ -76,7 +77,7 @@ export interface HealthMetric {
 }
 
 // 저축 목표 달성 페이스 판정 (Phase 8). 판정·시뮬레이션 규칙은 SCHEMA.md `MonthlyReport.savingsSummary` 단일 소스.
-export type SavingsGoalStatus = 'on_track' | 'at_risk' | 'behind' | 'achieved' | 'no_deadline'
+export type SavingsGoalStatus = 'on_track' | 'at_risk' | 'behind' | 'achieved' | 'no_deadline' | 'overdue'
 
 export interface MonthlyReportInput {
   year: number
@@ -223,23 +224,20 @@ export interface MonthlyReport {
     paidThisMonth: number
     interestThisMonth: number
   }
-  savingsSummary: {
-    goals: {
+  savingsSummary: ReturnType<typeof savingsTotals> & {
+    goals: (ReturnType<typeof savingsAmounts> & {
       id: string
       name: string
       currentAmount: number
       targetAmount: number
-      progress: number
       targetDate: string
-      remainingAmount: number
+      monthlyPace: number
       requiredMonthlySavings: number | null
       status: SavingsGoalStatus      // 현 페이스 대비 목표일 달성 판정
-      paceRatio: number | null       // avgMonthlySavings / requiredMonthlySavings (목표일·required 있을 때만)
+      paceRatio: number | null       // monthlyPace / requiredMonthlySavings (목표일·required 있을 때만)
       simulationHint: string | null  // "월 N원 더 저축…" 또는 "월 N원 추가 시 M개월 단축" 안내
-    }[]
-    totalCurrent: number
-    totalTarget: number
-    avgMonthlySavings: number         // 최근 3개월 평균 저축액(income - outflow) = 현 페이스
+    })[]
+    avgMonthlySavings: number         // 저축 추적 자산의 최근 3개월 월평균 순변동
   }
   healthMetrics: HealthMetric[]
   nextMonthForecast: {
@@ -349,7 +347,6 @@ interface InsightContext {
   incomeChangeRate: number | null
   netWorth: number | null
   netWorthChange: number | null
-  avgMonthlySavings: number
   categoryAnalysis: MonthlyReport['categoryAnalysis']
   highInterestLoan: { name: string; interestRate: number; balance: number } | null
   savingsGoals: MonthlyReport['savingsSummary']['goals']
@@ -497,14 +494,14 @@ function buildInsights(ctx: InsightContext): MonthlyReport['insights'] {
     actions.push({ score: 55, insight: { kind: 'action', title: `${overBudgetAction.name} 예산 조정`, detail: `예산 ${wonText(overBudgetAction.budget)} 대비 ${formatLevelPercent(overBudgetAction.budgetRate ?? 0)} 지출 — 상향 또는 절감`, metric: formatLevelPercent(overBudgetAction.budgetRate ?? 0) } })
   }
   if (behindGoal && behindGoal.requiredMonthlySavings !== null) {
-    actions.push({ score: 50, insight: { kind: 'action', title: `${behindGoal.name} 저축 페이스`, detail: `목표일까지 월 ${wonText(behindGoal.requiredMonthlySavings)} 필요 · 현 페이스 ${signedWonText(ctx.avgMonthlySavings)}`, metric: `월 ${wonText(behindGoal.requiredMonthlySavings)}` } })
+    actions.push({ score: 50, insight: { kind: 'action', title: `${behindGoal.name} 저축 페이스`, detail: `목표일까지 월 ${wonText(behindGoal.requiredMonthlySavings)} 필요 · 현 페이스 ${signedWonText(behindGoal.monthlyPace)}`, metric: `월 ${wonText(behindGoal.requiredMonthlySavings)}` } })
   }
   if (ctx.balance > 0 && behindGoal) {
     actions.push({ score: 45, insight: { kind: 'action', title: '흑자분 목표 배정', detail: `이번 달 흑자 ${wonText(ctx.balance)}을 "${behindGoal.name}"에 배정 검토`, metric: signedWonText(ctx.balance) } })
   }
   // 폴백 — 건전한 달에도 한 줄 제시 (목표 미설정 시 설정 유도)
   if (ctx.savingsGoals.length === 0 && ctx.balance > 0) {
-    actions.push({ score: 30, insight: { kind: 'action', title: '저축 목표 설정', detail: '여유 자금을 목표에 배정해 자동 추적하세요', metric: undefined } })
+    actions.push({ score: 30, insight: { kind: 'action', title: '저축 목표 설정', detail: '목표 금액과 현재 저축액을 입력하세요', metric: undefined } })
   }
 
   return {
@@ -987,11 +984,13 @@ function buildSavingsGoalProjection(
   remainingAmount: number,
   requiredMonthlySavings: number | null,
   avgMonthlySavings: number,
+  overdue: boolean,
 ): { status: SavingsGoalStatus; paceRatio: number | null; simulationHint: string | null } {
   // 이미 달성
   if (remainingAmount <= 0) {
     return { status: 'achieved', paceRatio: null, simulationHint: null }
   }
+  if (overdue) return { status: 'overdue', paceRatio: null, simulationHint: null }
   // 목표일 미설정 — 데드라인이 없으므로 페이스 기반 "M개월 단축" 시뮬레이션만 제공
   if (requiredMonthlySavings === null) {
     if (avgMonthlySavings > 0) {
@@ -1150,65 +1149,54 @@ export function buildMonthlyReport(input: MonthlyReportInput): MonthlyReport {
     }
   }).sort((a, b) => b.interestRate - a.interestRate || (a.balance ?? Number.MAX_SAFE_INTEGER) - (b.balance ?? Number.MAX_SAFE_INTEGER))
 
-  // 목표별 페이스 — 연결 자산(asset_id)의 3개월 평균 순변동을, 같은 자산을 공유하는 목표끼리 remainingAmount 비중으로 안분. (REPORT_SPEC §4)
-  const goalRemaining = (g: SavingsGoal) => Math.max(g.target_amount - g.current_amount, 0)
-  const remainingSumByAsset = new Map<string, number>()
-  for (const g of savingsGoals) {
-    if (!g.asset_id) continue
-    remainingSumByAsset.set(g.asset_id, (remainingSumByAsset.get(g.asset_id) ?? 0) + goalRemaining(g))
-  }
-  const sharedGoalCountByAsset = new Map<string, number>()
-  for (const g of savingsGoals) {
-    if (!g.asset_id) continue
-    sharedGoalCountByAsset.set(g.asset_id, (sharedGoalCountByAsset.get(g.asset_id) ?? 0) + 1)
-  }
-  const assetPaceCache = new Map<string, number>()
-  const assetMonthlyPace = (assetId: string): number => {
-    const cached = assetPaceCache.get(assetId)
-    if (cached !== undefined) return cached
-    const net = getAssetNetChange(transactions, assetId)
-      + getAssetNetChange(previousTransactions, assetId)
-      + getAssetNetChange(previousPreviousTransactions, assetId)
-    const pace = Math.round(net / windowMonths)
-    assetPaceCache.set(assetId, pace)
-    return pace
+  // Use the end of a historical report and today's KST date in the current month.
+  const today = todayStr()
+  const asOf = today > to ? to : today < from ? from : today
+  const shared = new Map<string, { remaining: number; pace: number }>()
+  for (const goal of savingsGoals) {
+    const id = goal.asset_id
+    if (!id) continue
+    let pool = shared.get(id)
+    if (!pool) {
+      const net = getAssetNetChange(transactions, id)
+        + getAssetNetChange(previousTransactions, id)
+        + getAssetNetChange(previousPreviousTransactions, id)
+      pool = { remaining: 0, pace: Math.round(net / windowMonths) }
+      shared.set(id, pool)
+    }
+    pool.remaining += savingsAmounts(goal).remainingAmount
   }
 
   const savingsGoalsReport = savingsGoals.map(goal => {
-    const remainingAmount = goalRemaining(goal)
-    // Count inclusive ledger periods, including the part of a period in the next calendar month.
+    const amounts = savingsAmounts(goal)
+    const { remainingAmount } = amounts
     const deadline = validDate(goal.target_date)
       ? getDisplayMonth(new Date(`${goal.target_date}T00:00:00`), monthStartDay)
       : null
-    const requiredMonthlySavings = deadline
+    const overdue = !!deadline && goal.target_date < asOf && remainingAmount > 0
+    const requiredMonthlySavings = deadline && !overdue && remainingAmount > 0
       ? Math.ceil(remainingAmount / Math.max(1, (deadline.year - year) * 12 + deadline.month - month + 1))
       : null
-    // 목표별 페이스: asset_id 있으면 연결 자산 페이스를 잔여액 비중 안분(합 0이면 균등), 없으면 전체 평균 폴백.
-    let goalPace: number
-    if (goal.asset_id) {
-      const assetPace = assetMonthlyPace(goal.asset_id)
-      const totalRemaining = remainingSumByAsset.get(goal.asset_id) ?? 0
-      if (totalRemaining > 0) {
-        goalPace = Math.round(assetPace * (remainingAmount / totalRemaining))
-      } else {
-        goalPace = Math.round(assetPace / (sharedGoalCountByAsset.get(goal.asset_id) ?? 1))
-      }
-    } else {
-      goalPace = avgMonthlySavings
+
+    // Allocate whole won from the remaining pool so independent rounding never
+    // creates or drops a won. Unlinked goals use the overall pace as an estimate.
+    let monthlyPace = remainingAmount ? avgMonthlySavings : 0
+    const pool = shared.get(goal.asset_id)
+    if (pool && remainingAmount > 0) {
+      monthlyPace = Math.round(pool.pace * (remainingAmount / pool.remaining))
+      pool.remaining -= remainingAmount
+      pool.pace -= monthlyPace
     }
-    const projection = buildSavingsGoalProjection(remainingAmount, requiredMonthlySavings, goalPace)
     return {
       id: goal.id,
       name: goal.name,
       currentAmount: goal.current_amount,
       targetAmount: goal.target_amount,
-      progress: ratio(goal.current_amount, goal.target_amount),
       targetDate: goal.target_date,
-      remainingAmount,
+      ...amounts,
+      monthlyPace,
       requiredMonthlySavings,
-      status: projection.status,
-      paceRatio: projection.paceRatio,
-      simulationHint: projection.simulationHint,
+      ...buildSavingsGoalProjection(remainingAmount, requiredMonthlySavings, monthlyPace, overdue),
     }
   })
 
@@ -1398,7 +1386,6 @@ export function buildMonthlyReport(input: MonthlyReportInput): MonthlyReport {
     incomeChangeRate: changeRate(income, previousIncome),
     netWorth,
     netWorthChange,
-    avgMonthlySavings,
     categoryAnalysis,
     highInterestLoan,
     savingsGoals: savingsGoalsReport,
@@ -1439,8 +1426,7 @@ export function buildMonthlyReport(input: MonthlyReportInput): MonthlyReport {
     },
     savingsSummary: {
       goals: savingsGoalsReport,
-      totalCurrent: savingsGoalsReport.reduce((sum, goal) => sum + goal.currentAmount, 0),
-      totalTarget: savingsGoalsReport.reduce((sum, goal) => sum + goal.targetAmount, 0),
+      ...savingsTotals(savingsGoals),
       avgMonthlySavings,
     },
     healthMetrics: buildHealthMetrics({

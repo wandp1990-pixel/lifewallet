@@ -103,8 +103,9 @@ healthMetrics 기반 표. level에 따라 이모지 사용: safe=🟢, caution=�
 savingsSummary.goals 기반. 배열이 비어 있으면 이 섹션 전체를 생략하라. 목표가 있으면 아래 표:
 | 목표 | 현재 / 목표 | 진척률 | 현 페이스(월) | 필요 월저축 | 상태 |
 | --- | --- | --- | --- | --- | --- |
-- 상태(status)는 한국어로: on_track→🟢 정상 페이스, at_risk→🟡 주의(미달 위험), behind→🔴 지연, achieved→✅ 달성, no_deadline→목표일 미설정.
-- **진척률은 현재액/목표액**, **현 페이스는 저축 자산의 최근 순변동 기반**이다 — 둘은 출처가 달라 혼동하지 말 것.
+- 상태(status)는 한국어로: on_track→🟢 정상 페이스, at_risk→🟡 주의(미달 위험), behind→🔴 지연, overdue→기한 지남, achieved→✅ 달성, no_deadline→목표일 미설정.
+- 목표별 진척률과 전체 달성률은 제공된 progress를 그대로 사용하라. 직접 입력한 현재액의 초과분(excessAmount)은 다른 목표에 배정하지 말고 별도로 표시하라.
+- 현 페이스는 목표별 monthlyPace를 사용하라. 이미 달성한 목표나 기한이 지난 목표에는 월 필요액이나 목표일 내 달성 전망을 제시하지 마라.
 - 필요 월저축(requiredMonthlySavings)이 있는 목표는 "현 페이스로 목표일 내 달성 가능한지"를 한 문장으로 평가하라.
 - simulationHint가 있으면 그 안내("월 N원 더 저축 시…")를 해석에 인용하라.
 

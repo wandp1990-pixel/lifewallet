@@ -7,7 +7,7 @@ import { ChevronLeft, ChevronRight, Plus, TrendingUp, TrendingDown, Wallet, Pigg
 import { useStore } from '@/lib/store'
 import { getBudgetSummary } from '@/lib/budget'
 import { getManagedBalances, getOutflowAmount, isDebtAssetType } from '@/lib/finance'
-import { savingsProgress } from '@/lib/savings'
+import { savingsAmountLabel, savingsAmounts, savingsProgress } from '@/lib/savings'
 import { formatAmount, formatBalance } from '@/lib/utils'
 import { getMonthRange } from '@/lib/monthStart'
 import { useLedgerMonth } from '@/lib/use-ledger-month'
@@ -104,6 +104,7 @@ export default function DashboardPage() {
     [assets]
   )
 
+  const goalsUnavailable = failedLoads.includes('savingsGoals')
   const upcomingSavings = [...savingsGoals]
     .sort((a, b) => (a.target_date || '9999-12-31').localeCompare(b.target_date || '9999-12-31'))
     .slice(0, 3)
@@ -251,11 +252,13 @@ export default function DashboardPage() {
       <div className="bg-[var(--color-surface)] border border-[var(--color-border)] rounded-2xl p-4">
         <div className="flex items-center justify-between mb-3">
           <p className="text-sm font-semibold text-[var(--color-text)]">저축 목표</p>
-          {savingsGoals.length > 0 && (
+          {!goalsUnavailable && savingsGoals.length > 0 && (
             <Link href="/savings" className="text-xs text-[var(--color-primary)]">목표 관리 →</Link>
           )}
         </div>
-        {savingsGoals.length === 0 ? (
+        {goalsUnavailable ? (
+          <p className="text-sm text-[var(--color-text-sub)]">저축 목표를 불러오지 못했습니다.</p>
+        ) : savingsGoals.length === 0 ? (
           <div className="text-center py-4">
             <p className="text-sm text-[var(--color-text-sub)] mb-3">저축 목표를 설정해 보세요</p>
             <Link href="/savings" className="inline-flex h-11 items-center rounded-xl bg-[var(--color-primary)] px-4 text-sm font-semibold text-white">
@@ -265,16 +268,18 @@ export default function DashboardPage() {
         ) : (
           <div className="space-y-3">
             {upcomingSavings.map(goal => {
-              const pct = savingsProgress(goal.current_amount, goal.target_amount)
+              const amounts = savingsAmounts(goal)
+              const pct = amounts.progress
               return (
                 <div key={goal.id} className="space-y-1.5">
                   <div className="flex justify-between text-sm">
-                    <span className="font-medium text-[var(--color-text)]">{goal.name}</span>
+                    <span className="min-w-0 truncate font-medium text-[var(--color-text)]">{goal.name}</span>
                     <span className="text-[var(--color-text-sub)]">{pct}%</span>
                   </div>
                   <div className="h-1.5 rounded-full bg-[var(--color-surface-sub)] overflow-hidden">
                     <div className="h-full rounded-full bg-[var(--color-primary)] transition-all" style={{ width: `${pct}%` }} />
                   </div>
+                  <p className="text-xs tabular-nums text-[var(--color-text-sub)]">{savingsAmountLabel(amounts)}</p>
                 </div>
               )
             })}
