@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import db, { initDb } from '@/lib/db'
 import { fail, money } from '@/lib/ledger-errors'
 import { ledgerWrite } from '@/lib/ledger-service'
+import { BUDGET_CARRY_MONTHS } from '@/lib/budget'
 
 export const dynamic = 'force-dynamic'
 
@@ -18,7 +19,10 @@ function parseChange(value: unknown, batch: boolean) {
   // Only an explicit null in a batch (or a DELETE) removes a monthly override.
   const amount = row.amount === null ? null : money(integer(row.amount), '예산')
   const previous = batch && row.previous !== null ? money(row.previous, '기존 예산') : null
-  return { categoryId, amount, previous }
+  const previousFallback = batch && row.previousFallback !== undefined
+    ? row.previousFallback === null ? null : money(row.previousFallback, '이월 예산')
+    : undefined
+  return { categoryId, amount, previous, previousFallback }
 }
 
 async function handleGET() {
@@ -46,20 +50,27 @@ async function save(req: NextRequest, method: 'POST' | 'DELETE' | 'PATCH') {
     fail('INVALID_INPUT', '같은 카테고리를 두 번 변경할 수 없습니다.')
 
   const result = await ledgerWrite('app.budget.' + method, requestKey(req), body, async tx => {
+    const period = year * 12 + month
     const current = await tx.execute({
-      sql: `SELECT c.id, c.visible, c.budget_excluded, b.amount
+      sql: `SELECT c.id, c.visible, c.budget_excluded, b.amount,
+              (SELECT p.amount FROM budgets p WHERE p.category_id=c.id
+               AND p.year BETWEEN ? AND ? AND p.year * 12 + p.month BETWEEN ? AND ?
+               ORDER BY p.year DESC, p.month DESC LIMIT 1) AS fallback
             FROM categories c LEFT JOIN budgets b
               ON b.category_id=c.id AND b.year=? AND b.month=?
             WHERE c.type='expense'`,
-      args: [year, month],
+      args: [year - Math.ceil(BUDGET_CARRY_MONTHS / 12), year, period - BUDGET_CARRY_MONTHS, period - 1, year, month],
     })
     const categories = new Map(current.rows.map(row => [row.id, row]))
-    const statements = changes.map(({ categoryId, amount, previous }) => {
+    const statements = changes.map(({ categoryId, amount, previous, previousFallback }) => {
       const category = categories.get(categoryId)
       if (method !== 'DELETE' && (!category || !category.visible || category.budget_excluded))
         fail('INVALID_TARGET', '예산 대상인 지출 카테고리만 변경할 수 있습니다.')
-      if (batch && category?.amount !== previous && category?.amount !== amount)
-        fail('CONFLICT', '다른 곳에서 예산이 변경됐습니다. 새로고침 후 확인해주세요.')
+      const directChanged = category?.amount !== previous && category?.amount !== amount
+      const fallbackChanged = (previous === null || amount === null) &&
+        previousFallback !== undefined && category?.fallback !== previousFallback
+      if (batch && (directChanged || fallbackChanged))
+        fail('CONFLICT', '다른 곳에서 예산이 변경됐습니다. 최신 금액을 확인해주세요.')
       return amount === null
         ? { sql: 'DELETE FROM budgets WHERE year=? AND month=? AND category_id=?', args: [year, month, categoryId] }
         : {

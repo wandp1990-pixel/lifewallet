@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react'
 import { getCurrentDisplayMonth, getMonthStartDay, MONTH_START_KEY } from './monthStart'
 
-// All three views follow the current fiscal month when another tab changes
+// Ledger views follow the current fiscal month when another tab changes
 // the cutoff, but keep an explicitly selected historical month in view.
 export function useLedgerMonth() {
   const now = new Date()

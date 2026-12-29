@@ -192,6 +192,7 @@ export interface MonthlyReport {
     icon: string
     amount: number
     budget: number
+    hasBudget: boolean
     budgetRate: number | null
     share: number
     count: number
@@ -333,6 +334,7 @@ function getCategoryName(categoryId: string, categories: Category[]) {
 }
 
 interface InsightContext {
+  withinTotalBudget: boolean
   hasActivity: boolean
   income: number
   expense: number
@@ -400,9 +402,9 @@ function buildInsights(ctx: InsightContext): MonthlyReport['insights'] {
   const reducerCategory = ctx.categoryAnalysis
     .filter(c => c.vsAvg3mRate !== null && c.vsAvg3mRate <= -10 && c.avg3m > 0)
     .sort((a, b) => (a.vsAvg3mRate ?? 0) - (b.vsAvg3mRate ?? 0))[0] ?? null
-  const budgetedCategories = ctx.categoryAnalysis.filter(c => c.budget > 0)
+  const budgetedCategories = ctx.categoryAnalysis.filter(c => c.hasBudget)
   const overBudget = ctx.categoryAnalysis
-    .filter(c => c.overBudget && c.budgetRate !== null)
+    .filter(c => c.overBudget)
     .sort((a, b) => (b.amount - b.budget) - (a.amount - a.budget))
   const behindGoal = ctx.savingsGoals.find(g => (g.status === 'behind' || g.status === 'at_risk') && g.requiredMonthlySavings !== null)
   const achievedGoal = ctx.savingsGoals.find(g => g.status === 'achieved')
@@ -427,7 +429,7 @@ function buildInsights(ctx: InsightContext): MonthlyReport['insights'] {
   if (ctx.incomeChangeRate !== null && ctx.incomeChangeRate >= 5) {
     strengths.push({ score: 45, insight: { kind: 'strength', title: '수입 증가', detail: '전월 대비 수입이 늘었습니다', metric: signedLevelPercent(ctx.incomeChangeRate) } })
   }
-  if (budgetedCategories.length > 0 && overBudget.length === 0) {
+  if (ctx.withinTotalBudget && budgetedCategories.length > 0 && overBudget.length === 0) {
     strengths.push({ score: 48, insight: { kind: 'strength', title: '예산 모두 준수', detail: `예산 설정한 ${budgetedCategories.length}개 카테고리 모두 예산 내`, metric: undefined } })
   }
   if (achievedGoal) {
@@ -467,7 +469,7 @@ function buildInsights(ctx: InsightContext): MonthlyReport['insights'] {
   }
   for (const cat of overBudget.slice(0, 2)) {
     const overage = cat.amount - cat.budget
-    warnings.push({ score: 60 + Math.min(overage / 10000, 20), insight: { kind: 'warning', title: `${cat.name} 예산 초과`, detail: `예산 ${wonText(cat.budget)} 대비 ${wonText(overage)} 초과`, metric: formatLevelPercent(cat.budgetRate ?? 0) } })
+    warnings.push({ score: 60 + Math.min(overage / 10000, 20), insight: { kind: 'warning', title: `${cat.name} 예산 초과`, detail: `예산 ${wonText(cat.budget)} 대비 ${wonText(overage)} 초과`, metric: cat.budgetRate === null ? wonText(overage) : formatLevelPercent(cat.budgetRate) } })
   }
   if (ctx.expenseChangeRate !== null && ctx.expenseChangeRate >= 25) {
     warnings.push({ score: 65, insight: { kind: 'warning', title: '지출 급증', detail: `전월 대비 ${wonText(Math.max(ctx.expense - ctx.previousExpense, 0))} 늘었습니다`, metric: signedLevelPercent(ctx.expenseChangeRate) } })
@@ -648,7 +650,7 @@ interface RecommendationContext {
   loanAssets: Asset[]
   reportDateKey: string
   savingsGoals: MonthlyReport['savingsSummary']['goals']
-  overBudgetCategories: { name: string; amount: number; budget: number; budgetRate: number }[]
+  overBudgetCategories: MonthlyReport['categoryAnalysis']
 }
 
 // 우선순위·트리거는 SCHEMA.md `MonthlyReport.recommendations` "Rule·우선순위" 단일 소스.
@@ -722,8 +724,10 @@ function buildRecommendations(ctx: RecommendationContext): Recommendation[] {
         id: 'budget-over',
         severity: 'medium',
         title: `${over.name} 예산 초과`,
-        detail: `예산 대비 ${Math.round(over.budgetRate)}% 지출(${formatAmount(over.amount - over.budget)}원 초과). 예산을 조정하거나 다음 달 지출을 점검하세요.`,
-        metric: roundPercent(over.budgetRate),
+        detail: over.budgetRate === null
+          ? `0원으로 설정한 예산을 ${wonText(over.amount)} 초과했습니다. 다음 달 예산과 지출을 확인하세요.`
+          : `예산 대비 ${Math.round(over.budgetRate)}% 지출(${formatAmount(over.amount - over.budget)}원 초과). 예산을 조정하거나 다음 달 지출을 점검하세요.`,
+        metric: over.budgetRate === null ? wonText(over.amount) : roundPercent(over.budgetRate),
       },
     })
   }
@@ -1064,10 +1068,11 @@ export function buildMonthlyReport(input: MonthlyReportInput): MonthlyReport {
 
   // Use the same population and carry-forward rules as the dashboard and budget tab.
   const { rows: budgetRows, totalBudget, trackedExpense } = getBudgetSummary(categories, budgets, transactions, year, month)
-  const categoryBudgets = new Map(budgetRows.map(row => [row.cat.id, row.budget]))
+  const categoryBudgets = new Map(budgetRows.map(row => [row.cat.id, row]))
   const categoryAnalysis = [...expenseByCategory.entries()]
     .map(([categoryId, value]) => {
-      const budget = categoryBudgets.get(categoryId) ?? 0
+      const budgetRow = categoryBudgets.get(categoryId)
+      const budget = budgetRow?.budget ?? 0
       const category = getCategoryName(categoryId, categories)
       const sum3m = value.amount + (prevExpenseByCategory.get(categoryId)?.amount ?? 0) + (prev2ExpenseByCategory.get(categoryId)?.amount ?? 0)
       const avg3m = Math.round(sum3m / windowMonths)
@@ -1077,10 +1082,11 @@ export function buildMonthlyReport(input: MonthlyReportInput): MonthlyReport {
         icon: category.icon,
         amount: value.amount,
         budget,
+        hasBudget: budgetRow?.hasBudget ?? false,
         budgetRate: budget > 0 ? ratio(value.amount, budget) : null,
         share: ratio(value.amount, expense),
         count: value.count,
-        overBudget: budget > 0 && value.amount > budget,
+        overBudget: budgetRow?.over ?? false,
         avg3m,
         vsAvg3mRate: windowMonths > 1 && avg3m > 0 ? ((value.amount - avg3m) / avg3m) * 100 : null,
       }
@@ -1360,7 +1366,7 @@ export function buildMonthlyReport(input: MonthlyReportInput): MonthlyReport {
   const debtServiceRatioValue = income > 0 ? ratio(loanRepayment, income) : null
   const budgetUsageRateValue = totalBudget > 0 ? ratio(trackedExpense, totalBudget) : null
   const fixedCostRateValue = income > 0 ? ratio(recurringOutflowThisMonth, income) : null
-  const overBudgetCategories = categoryAnalysis.filter(row => row.overBudget && row.budgetRate !== null)
+  const overBudgetCategories = categoryAnalysis.filter(row => row.overBudget)
   const highInterestLoanRow = loans.find(loan => loan.priority === 'high_interest')
   const highInterestLoan = highInterestLoanRow && highInterestLoanRow.balance !== null
     ? { name: highInterestLoanRow.name, interestRate: highInterestLoanRow.interestRate, balance: highInterestLoanRow.balance }
@@ -1374,14 +1380,10 @@ export function buildMonthlyReport(input: MonthlyReportInput): MonthlyReport {
     loanAssets,
     reportDateKey,
     savingsGoals: savingsGoalsReport,
-    overBudgetCategories: overBudgetCategories.map(row => ({
-      name: row.name,
-      amount: row.amount,
-      budget: row.budget,
-      budgetRate: row.budgetRate ?? 0,
-    })),
+    overBudgetCategories,
   })
   const insights = buildInsights({
+    withinTotalBudget: trackedExpense <= totalBudget,
     hasActivity: income > 0 || outflow > 0,
     income,
     expense,

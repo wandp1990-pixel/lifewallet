@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect, useMemo } from 'react'
+import { useMemo } from 'react'
 import useSWR from 'swr'
 import { useRouter } from 'next/navigation'
 import { ChevronLeft, ChevronRight, Plus, TrendingUp, TrendingDown, Wallet, PiggyBank } from 'lucide-react'
@@ -9,7 +9,8 @@ import { getBudgetSummary } from '@/lib/budget'
 import { getManagedBalances, getOutflowAmount, isDebtAssetType } from '@/lib/finance'
 import { savingsProgress } from '@/lib/savings'
 import { formatAmount, formatBalance } from '@/lib/utils'
-import { getCurrentDisplayMonth, getMonthStartDay, getMonthRange } from '@/lib/monthStart'
+import { getMonthRange } from '@/lib/monthStart'
+import { useLedgerMonth } from '@/lib/use-ledger-month'
 import { fetcher } from '@/lib/fetcher'
 import type { Transaction } from '@/lib/types'
 import KpiCard from '@/components/dashboard/KpiCard'
@@ -34,19 +35,9 @@ function prevMonths(year: number, month: number, count: number): { year: number;
 
 export default function DashboardPage() {
   const router = useRouter()
-  const { assets, categories, budgets, savingsGoals, ready } = useStore()
-  const now = new Date()
-  const [year, setYear] = useState(now.getFullYear())
-  const [month, setMonth] = useState(now.getMonth() + 1)
-  const [monthStartDay, setMonthStartDay] = useState<number | null>(null)
-
-  useEffect(() => {
-    const startDay = getMonthStartDay()
-    const displayMonth = getCurrentDisplayMonth(startDay)
-    setMonthStartDay(startDay)
-    setYear(displayMonth.year)
-    setMonth(displayMonth.month)
-  }, [])
+  const { assets, categories, budgets, savingsGoals, ready, failedLoads } = useStore()
+  const { year, month, setYear, setMonth, monthStartDay } = useLedgerMonth()
+  const budgetReady = !failedLoads.includes('budgets') && !failedLoads.includes('categories')
 
   const months6 = useMemo(() => prevMonths(year, month, 6), [year, month])
 
@@ -58,7 +49,7 @@ export default function DashboardPage() {
     return `/api/transactions?from=${from}&to=${to}`
   }, [months6, monthStartDay, ready])
 
-  const { data: allTxs, isLoading, error, mutate } = useSWR<Transaction[]>(rangeKey, fetcher)
+  const { data: allTxs, isLoading, error, mutate } = useSWR<Transaction[]>(rangeKey, fetcher, { revalidateOnFocus: true })
 
   // 조회 결과를 월별 버킷으로 분할 (index 0 = 가장 오래된 달 … 5 = 이번 달).
   const monthTxs = useMemo(() => {
@@ -187,7 +178,7 @@ export default function DashboardPage() {
           amount={outflow}
           badge={[
             expenseChangePct !== null && `${expenseChangePct >= 0 ? '↑' : '↓'}${Math.abs(expenseChangePct)}% 전월 대비`,
-            totalBudget > 0 && `소비 예산 ${budgetPct}% 소진`,
+            budgetReady && totalBudget > 0 && `소비 예산 ${budgetPct}% 소진`,
           ].filter(Boolean).join(' · ')}
           icon={<TrendingDown size={18} />}
           sparks={sparkExpenses}
@@ -211,7 +202,7 @@ export default function DashboardPage() {
       <CategoryChart transactions={currentTxs} categories={categories} yearMonth={yearMonthLabel} />
 
       {/* 예산 진행 */}
-      <BudgetProgress summary={summary} year={year} month={month} monthStartDay={monthStartDay} />
+      {budgetReady && <BudgetProgress summary={summary} year={year} month={month} monthStartDay={monthStartDay} />}
 
       {/* 최근 내역 */}
       <RecentList transactions={currentTxs} categories={categories} assets={assets} />
@@ -295,7 +286,7 @@ export default function DashboardPage() {
       </div>
 
       {/* 인사이트 */}
-      <MonthlyInsights income={income} outflow={outflow} prevIncome={prevIncome} prevOutflow={prevExpense} summary={summary} />
+      {budgetReady && <MonthlyInsights income={income} outflow={outflow} prevIncome={prevIncome} prevOutflow={prevExpense} summary={summary} />}
     </div>
   )
 }

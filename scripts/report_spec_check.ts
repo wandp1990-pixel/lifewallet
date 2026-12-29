@@ -358,5 +358,23 @@ console.log('20차 빈 달과 회계월 경계')
   check('같은 달력 월이어도 회계월이 나뉘면 정기 지출 후보', split.anomalies.newRecurring.length === 1)
 }
 
+{
+  const categories = [cat('food', 'expense'), cat('books', 'expense'), cat('other', 'expense')]
+  const transactions = [tx({ category_id: 'food', amount: 100 }), tx({ category_id: 'other', amount: 50 })]
+  const zero = buildMonthlyReport(baseInput({
+    categories, transactions, budgets: [{ year: 2026, month: 2, category_id: 'food', amount: 0 }],
+  }))
+  const [food, other] = zero.categoryAnalysis
+  check('이월된 0원 예산만 초과 처리', food.hasBudget && food.overBudget && !other.hasBudget && !other.overBudget)
+  check('0원 예산은 소진율 미산출, 초과액은 원화로 표시', food.budgetRate === null &&
+    zero.healthMetrics.find(m => m.key === 'budgetUsageRate')?.value === null &&
+    zero.recommendations.some(r => r.id === 'budget-over' && r.metric === '100원'))
+  const over = buildMonthlyReport(baseInput({
+    categories, transactions, budgets: [{ year: 2026, month: 3, category_id: 'food', amount: 100 }],
+  }))
+  check('개별 예산을 지켜도 합계 초과 시 준수 문구 숨김', over.healthMetrics.find(m => m.key === 'budgetUsageRate')?.value === 150 &&
+    !over.insights.strengths.some(s => s.title === '예산 모두 준수'))
+}
+
 console.log(`\n결과: ${pass} pass / ${fail} fail`)
 process.exit(fail === 0 ? 0 : 1)

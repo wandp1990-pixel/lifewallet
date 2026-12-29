@@ -471,8 +471,8 @@ function CategoryAnalysis({ report }: { report: MonthlyReport }) {
                 <div className="mt-2.5 grid grid-cols-2 gap-1.5 text-[12px]">
                   <MobileMetric label="3개월 평균" value={row.avg3m > 0 ? `${formatAmount(row.avg3m)}원` : '-'} />
                   <MobileMetric label="평균 대비" value={formatSignedPercent(row.vsAvg3mRate)} className={row.vsAvg3mRate !== null ? toneClass(row.vsAvg3mRate, false) : undefined} />
-                  <MobileMetric label="월예산" value={row.budget > 0 ? `${formatAmount(row.budget)}원` : '-'} />
-                  <MobileMetric label="예산 대비" value={formatPercent(row.budgetRate)} danger={row.overBudget} />
+                  <MobileMetric label="월예산" value={row.hasBudget ? `${formatAmount(row.budget)}원` : '-'} />
+                  <MobileMetric label="예산 대비" value={row.overBudget && row.budget === 0 ? `${formatAmount(row.amount)}원 초과` : formatPercent(row.budgetRate)} danger={row.overBudget} />
                   <MobileMetric label="비중" value={formatPercent(row.share)} />
                   <MobileMetric label="건수" value={`${row.count}건`} />
                 </div>
@@ -511,8 +511,8 @@ function CategoryAnalysis({ report }: { report: MonthlyReport }) {
                 <td className="px-5 py-3 text-right tabular-nums">{formatAmount(row.amount)}원</td>
                 <td className="px-5 py-3 text-right tabular-nums text-[var(--color-text-body)]">{row.avg3m > 0 ? `${formatAmount(row.avg3m)}원` : '-'}</td>
                 <td className={cn('px-5 py-3 text-right tabular-nums', row.vsAvg3mRate !== null ? toneClass(row.vsAvg3mRate, false) : 'text-[var(--color-text-body)]')}>{formatSignedPercent(row.vsAvg3mRate)}</td>
-                <td className="px-5 py-3 text-right tabular-nums text-[var(--color-text-body)]">{row.budget > 0 ? `${formatAmount(row.budget)}원` : '-'}</td>
-                <td className={cn('px-5 py-3 text-right tabular-nums', row.overBudget && 'font-semibold text-[var(--color-expense)]')}>{formatPercent(row.budgetRate)}</td>
+                <td className="px-5 py-3 text-right tabular-nums text-[var(--color-text-body)]">{row.hasBudget ? `${formatAmount(row.budget)}원` : '-'}</td>
+                <td className={cn('px-5 py-3 text-right tabular-nums', row.overBudget && 'font-semibold text-[var(--color-expense)]')}>{row.overBudget && row.budget === 0 ? `${formatAmount(row.amount)}원 초과` : formatPercent(row.budgetRate)}</td>
                 <td className="px-5 py-3 text-right tabular-nums text-[var(--color-text-body)]">{formatPercent(row.share)}</td>
                 <td className="px-5 py-3 text-right tabular-nums text-[var(--color-text-body)]">{row.count}</td>
               </tr>

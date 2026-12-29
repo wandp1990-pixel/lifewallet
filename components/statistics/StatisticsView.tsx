@@ -7,7 +7,7 @@ import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { PieChart, Pie, Cell, Tooltip, ResponsiveContainer } from 'recharts'
 import { categoryBreakdown, contentBreakdown, statisticsPeriod, type StatType, type ContentPeriod } from '@/lib/statistics'
 import { useStore } from '@/lib/store'
-import type { Transaction, Category } from '@/lib/types'
+import type { Transaction } from '@/lib/types'
 import { getBudgetSummary, getBudgetPace } from '@/lib/budget'
 import { categoryColor } from '@/lib/colors'
 import { formatAmount } from '@/lib/utils'
@@ -254,27 +254,18 @@ function CategoryTypeTabs({ value, onChange }: { value: StatType; onChange: (v: 
 
 /* ──────────────── 예산 뷰 ──────────────── */
 
-interface BudgetStat {
-  cat: Category
-  budget: number
-  spent: number
-  isDirect: boolean
-  pct: number
-  over: boolean
-}
-
 function BudgetView({
   settingsUrl, stats, total, untracked, totalBudget, budgetPct, pace,
 }: {
   settingsUrl: string
-  stats: BudgetStat[]
+  stats: ReturnType<typeof getBudgetSummary>['rows']
   total: number
   untracked: number
   totalBudget: number
   budgetPct: number
   pace: ReturnType<typeof getBudgetPace> | null
 }) {
-  if (totalBudget === 0) {
+  if (!stats.some(row => row.hasBudget)) {
     return (
       <div className="flex flex-col items-center justify-center py-16 gap-3 text-[var(--color-text-sub)]">
         <p className="text-[15px] text-center">예산을 설정하면 지출 현황을 비교할 수 있습니다</p>
@@ -290,23 +281,30 @@ function BudgetView({
 
   return (
     <div className="px-4 pt-4 space-y-4">
+      <div className="flex justify-end">
+        <Link href={settingsUrl} className="rounded-xl border border-[var(--color-border)] px-4 py-2.5 text-sm font-semibold text-[var(--color-primary)]">
+          예산 설정
+        </Link>
+      </div>
       {/* 전체 요약 */}
       <div className="bg-[var(--color-surface)] border border-[var(--color-border)] rounded-2xl p-4 shadow-[0px_2px_8px_rgba(0,0,0,0.08)]">
         <div className="flex justify-between text-[13px] text-[var(--color-text-sub)] mb-2">
           <span>총 예산 {formatAmount(totalBudget)}원</span>
           <span>소비 {formatAmount(total)}원</span>
         </div>
-        <div className="relative pt-7">
-          {pace?.isCurrentPeriod && (
-            <BudgetTodayMarker dayPct={pace.dayPct} clampedDayPct={pace.clampedDayPct} label />
-          )}
-          <div className="h-2 bg-[var(--color-surface-sub)] rounded-full overflow-hidden">
-            <div
-              className="h-full rounded-full transition-all"
-              style={{ width: `${Math.min(budgetPct, 100)}%`, backgroundColor: budgetPct >= 100 ? 'var(--color-expense)' : pace?.isCurrentPeriod && pace.spendPct > pace.dayPct + 5 ? 'var(--color-warning)' : 'var(--color-primary)' }}
-            />
+        {totalBudget > 0 && (
+          <div className="relative pt-7">
+            {pace?.isCurrentPeriod && (
+              <BudgetTodayMarker dayPct={pace.dayPct} clampedDayPct={pace.clampedDayPct} label />
+            )}
+            <div className="h-2 bg-[var(--color-surface-sub)] rounded-full overflow-hidden">
+              <div
+                className="h-full rounded-full transition-all"
+                style={{ width: `${Math.min(budgetPct, 100)}%`, backgroundColor: budgetPct >= 100 ? 'var(--color-expense)' : pace?.isCurrentPeriod && pace.spendPct > pace.dayPct + 5 ? 'var(--color-warning)' : 'var(--color-primary)' }}
+              />
+            </div>
           </div>
-        </div>
+        )}
         {pace?.isCurrentPeriod && (
           <div className="flex justify-between mt-2 text-[12px] text-[var(--color-text-sub)]">
             <span>월 진행 {pace.dayPct.toFixed(0)}%</span>
@@ -314,7 +312,7 @@ function BudgetView({
           </div>
         )}
         <div className="flex justify-between mt-2 text-[12px]">
-          <span className="text-[var(--color-text-sub)]">소진율 {budgetPct.toFixed(1)}%</span>
+          <span className="text-[var(--color-text-sub)]">소진율 {totalBudget > 0 ? budgetPct.toFixed(1) + '%' : '-'}</span>
           <span className={total > totalBudget ? 'text-[var(--color-expense)]' : 'text-[var(--color-income)]'}>
             {total > totalBudget ? `초과 ${formatAmount(total - totalBudget)}원` : `잔여 ${formatAmount(totalBudget - total)}원`}
           </span>
@@ -323,26 +321,26 @@ function BudgetView({
 
       {untracked > 0 && (
         <p className="text-xs text-[var(--color-text-sub)]">
-          숨김·예산 비대상·미분류 지출 {formatAmount(untracked)}원은 소진율에서 제외했습니다.
+          숨김·예산 비대상·미분류 지출 {formatAmount(untracked)}원은 예산에서 제외했습니다.
         </p>
       )}
 
       {/* 카테고리별 */}
       <div className="bg-[var(--color-surface)] border border-[var(--color-border)] rounded-2xl shadow-[0px_2px_8px_rgba(0,0,0,0.08)] divide-y divide-[var(--color-border)]">
-        {stats.map(({ cat, budget, spent, isDirect, pct, over }) => (
+        {stats.map(({ cat, budget, spent, hasBudget, isDirect, pct, over }) => (
           <div key={cat.id} className="px-4 py-3">
-            <div className="flex items-center justify-between mb-1.5">
-              <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-1 mb-1.5">
+              <div className="flex min-w-0 items-center gap-2">
                 <CatIcon icon={cat.icon || '📦'} id={cat.id} size={28} />
-                <span className="text-[14px] text-[var(--color-text)]">{cat.name}</span>
-                {!isDirect && budget > 0 && (
+                <span className="min-w-0 break-all text-[14px] text-[var(--color-text)]">{cat.name}</span>
+                {!isDirect && hasBudget && (
                   <span className="text-[10px] text-[var(--color-text-placeholder)] bg-[var(--color-surface-sub)] px-1.5 py-0.5 rounded">
-                    이전 달 기준
+                    이월
                   </span>
                 )}
               </div>
               <span className={`text-[12px] font-semibold tabular-nums ${over ? 'text-[var(--color-expense)]' : 'text-[var(--color-text-sub)]'}`}>
-                {budget === 0 ? '예산 없음' : over ? `초과 ${formatAmount(spent - budget)}원` : `잔여 ${formatAmount(budget - spent)}원`}
+                {!hasBudget ? '예산 미설정' : over ? `초과 ${formatAmount(spent - budget)}원` : `잔여 ${formatAmount(budget - spent)}원`}
               </span>
             </div>
             <div className="relative">
@@ -358,7 +356,7 @@ function BudgetView({
             </div>
             <div className="flex justify-between mt-1 text-[11px] text-[var(--color-text-placeholder)] tabular-nums">
               <span>{formatAmount(spent)}원 사용</span>
-              <span>예산 {formatAmount(budget)}원</span>
+              {hasBudget && <span>예산 {formatAmount(budget)}원</span>}
             </div>
           </div>
         ))}
