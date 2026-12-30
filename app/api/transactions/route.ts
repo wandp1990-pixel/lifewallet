@@ -1,8 +1,10 @@
+import { isDeepStrictEqual } from 'node:util'
 import { ownerApi, requestKey } from '@/lib/ledger-api'
 import { NextRequest, NextResponse } from 'next/server'
 import db, { initDb } from '@/lib/db'
 import { transactionFilter } from '@/lib/transaction-range'
-import { ledgerWrite, withBalanceEffects } from '@/lib/ledger-service'
+import { ledgerWrite, withBalanceEffects, withLedgerRead } from '@/lib/ledger-service'
+import type { Transaction } from '@/lib/types'
 import { saveNewTransaction } from './checkpoints'
 import { fail, ledgerDate } from '@/lib/ledger-errors'
 import { recurringMonth, requireMonthStartDay } from '@/lib/recurring'
@@ -52,6 +54,17 @@ async function handlePOST(req: NextRequest) {
       id: recurring_id, revision: templateRevision(recurring_revision), month, startDay: month_start_day,
     }, fields)
   })
+  // A receipt proves the original purchase, not that its expense is still unchanged.
+  if (body.wishlist_id !== undefined && result.duplicate) {
+    const saved = result.transaction as Transaction
+    await withLedgerRead(async tx => {
+      const { rows } = await tx.execute({ sql: 'SELECT * FROM transactions WHERE id=?', args: [saved.id] })
+      if (!rows.length) fail('CONFLICT', '구매 지출이 이미 삭제됐습니다. 새 지출은 만들지 않았습니다.')
+      const [current] = await withBalanceEffects(rows, tx)
+      if (!isDeepStrictEqual(current, saved))
+        fail('CONFLICT', '저장한 구매 지출이 변경됐습니다. 내역에서 현재 거래를 확인해주세요.')
+    })
+  }
   if (body.recurring_id !== undefined && result.duplicate)
     await checkRecurringReplay(result, body.recurring_id, recurringMonth(body.date, body.month_start_day), body.month_start_day)
   return NextResponse.json(result.transaction, { status: 201 })

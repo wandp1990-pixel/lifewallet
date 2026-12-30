@@ -107,6 +107,34 @@ async function main() {
   assert.deepEqual(linkedState.savingsGoals, [{ id: 'goal', asset_id: '', current_amount: 80000 }])
   linked.dispose()
 
+  // A later purchase updates the item and the balance together. An old read
+  // or a partial failure cannot restore an earlier completion state.
+  const wishReads: { path: string; resolve: (rows: unknown[]) => void; reject: (err: Error) => void }[] = []
+  const wishState: Partial<StoreState> = {}
+  const wishes = createStoreLoader(path => new Promise((resolve, reject) =>
+    wishReads.push({ path, resolve, reject })), patch => Object.assign(wishState, patch))
+  const prior = wishes.refreshWishlist()
+  const purchase = wishes.refreshWishlist(true)
+  assert.deepEqual(wishReads.map(r => r.path), ['/api/wishlist', '/api/wishlist', '/api/assets'])
+  wishReads[1].resolve([{ id: 'bag', revision: 1, is_done: true }])
+  wishReads[2].resolve([{ id: 'bank', balance: 9000 }])
+  assert.equal((await purchase)?.[0].is_done, true)
+  wishReads[0].resolve([{ id: 'bag', revision: 0, is_done: false }])
+  assert.equal(await prior, null)
+  assert.equal(wishState.wishlist?.[0].revision, 1)
+  assert.equal(wishState.assets?.[0].balance, 9000)
+  const offline = wishes.refreshWishlist()
+  wishReads[3].reject(new Error('offline'))
+  assert.equal(await offline, null)
+  assert.equal(wishState.wishlist?.[0].is_done, true)
+  assert.deepEqual(wishState.failedLoads, ['wishlist'])
+  const undo = wishes.refreshWishlist()
+  wishReads[4].resolve([{ id: 'bag', revision: 2, is_done: false }])
+  assert.equal((await undo)?.[0].is_done, false)
+  assert.equal(wishState.assets?.[0].balance, 9000)
+  assert.deepEqual(wishState.failedLoads, [])
+  wishes.dispose()
+
   // Older balance reads finishing after a newer read or save cannot replace it.
   const pending: ((rows: unknown[]) => void)[] = []
   const balances: number[] = []

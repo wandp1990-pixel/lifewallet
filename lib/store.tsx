@@ -26,10 +26,7 @@ interface StoreActions {
 
   refreshSavingsGoals: (notifyTabs?: boolean) => Promise<void>
 
-  refreshWishlist: () => Promise<void>
-  addWishlistItem: (w: WishlistItem) => void
-  updateWishlistItem: (w: WishlistItem) => void
-  deleteWishlistItem: (id: string) => void
+  refreshWishlist: (options?: { notify?: boolean; purchase?: boolean }) => Promise<WishlistItem[] | null>
 
   addMemo: (m: Memo) => void
   updateMemo: (m: Memo) => void
@@ -42,6 +39,9 @@ const StoreContext = createContext<(StoreState & StoreActions) | null>(null)
 const BUDGET_SYNC_KEY = 'lw_budget_changed'
 const SAVINGS_SYNC_KEY = 'lw_savings_changed'
 const ASSET_SYNC_KEY = 'lw_assets_changed'
+const WISHLIST_SYNC_KEY = 'lw_wishlist_changed'
+const PURCHASE_SYNC_KEY = 'lw_purchase_changed'
+const TRANSACTION_SYNC_KEY = 'lw_transactions_changed'
 
 // Only a change signal crosses tabs. Amounts and category names stay out of storage.
 function notifyTabs(key: string) {
@@ -92,10 +92,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     function sync(event: Event) {
       if (event instanceof PageTransitionEvent && !event.persisted) return
       const key = event instanceof StorageEvent ? event.key : null
-      if (key && ![BUDGET_SYNC_KEY, SAVINGS_SYNC_KEY, ASSET_SYNC_KEY].includes(key)) return
+      if (key && ![BUDGET_SYNC_KEY, SAVINGS_SYNC_KEY, ASSET_SYNC_KEY, WISHLIST_SYNC_KEY, PURCHASE_SYNC_KEY, TRANSACTION_SYNC_KEY].includes(key)) return
       if (!key || key === BUDGET_SYNC_KEY) void loader.refreshBudgets()
-      if (key !== BUDGET_SYNC_KEY) void loader.refreshSavingsGoals()
-      const impact = !key || key === ASSET_SYNC_KEY ? { transactions: true, recurring: true } : {}
+      if (!key || key === SAVINGS_SYNC_KEY || key === ASSET_SYNC_KEY) void loader.refreshSavingsGoals()
+      if (!key || key === WISHLIST_SYNC_KEY || key === PURCHASE_SYNC_KEY)
+        void loader.refreshWishlist(key === PURCHASE_SYNC_KEY)
+      if (key === TRANSACTION_SYNC_KEY) void loader.refreshAssets()
+      const transactions = !key || key === ASSET_SYNC_KEY || key === TRANSACTION_SYNC_KEY || key === PURCHASE_SYNC_KEY
+      const impact = { transactions, recurring: transactions && key !== PURCHASE_SYNC_KEY }
       void mutate(query => affectedLedgerQuery(query, impact), undefined, { revalidate: true })
     }
     window.addEventListener('storage', sync)
@@ -128,6 +132,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const actions: StoreActions = {
     refreshAssets,
     transactionsChanged: options => {
+      notifyTabs(TRANSACTION_SYNC_KEY)
       void refreshAssets()
       invalidate({ transactions: true, recurring: options?.recurring })
     },
@@ -174,10 +179,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       return loader.refreshSavingsGoals()
     },
 
-    refreshWishlist: loader.refreshWishlist,
-    addWishlistItem: (w) => change(['wishlist'], s => ({ ...s, wishlist: [...s.wishlist.filter(item => item.id !== w.id), w] })),
-    updateWishlistItem: (w) => change(['wishlist'], s => ({ ...s, wishlist: s.wishlist.map(x => x.id === w.id ? w : x) })),
-    deleteWishlistItem: (id) => change(['wishlist'], s => ({ ...s, wishlist: s.wishlist.filter(x => x.id !== id) })),
+    refreshWishlist: ({ notify, purchase } = {}) => {
+      if (notify) notifyTabs(purchase ? PURCHASE_SYNC_KEY : WISHLIST_SYNC_KEY)
+      invalidate({ transactions: purchase })
+      return loader.refreshWishlist(purchase)
+    },
 
     addMemo: (m) => change(['memos'], s => ({ ...s, memos: [m, ...s.memos.filter(x => x.id !== m.id)] })),
     updateMemo: (m) => change(['memos'], s => ({ ...s, memos: s.memos.map(x => x.id === m.id ? m : x) })),

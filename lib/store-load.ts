@@ -77,7 +77,10 @@ export function createStoreLoader(
     refresh: async () => { await load(failed.size ? [...failed] : undefined) },
     refreshAssets: async () => { await load(['assets']) },
     refreshSavingsGoals: async () => { await load(['assets', 'savingsGoals']) },
-    refreshWishlist: async () => { await load(['wishlist']) },
+    async refreshWishlist(purchase = false): Promise<WishlistItem[] | null> {
+      const patch = await load(purchase ? ['wishlist', 'assets'] : ['wishlist'])
+      return patch?.wishlist ?? null
+    },
     async refreshBudgets(): Promise<BudgetData | null> {
       const patch = await load(['categories', 'budgets'])
       // A failed or superseded read cannot confirm the result of a save.

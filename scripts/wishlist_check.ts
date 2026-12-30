@@ -13,7 +13,7 @@ async function main() {
   const { POST, GET } = await import('../app/api/wishlist/route')
   const { PATCH, DELETE } = await import('../app/api/wishlist/[id]/route')
   const { POST: record } = await import('../app/api/transactions/route')
-  const { DELETE: eraseTransaction } = await import('../app/api/transactions/[id]/route')
+  const { PATCH: editTransaction, DELETE: eraseTransaction } = await import('../app/api/transactions/[id]/route')
   function request(method: string, body?: object, key?: string) {
     return new NextRequest('http://localhost/api/wishlist', {
       method,
@@ -93,9 +93,16 @@ async function main() {
       assert.equal((await record(request('POST', { ...expense, wishlist_revision: 3, ...invalid }))).status, 400)
     }
     assert.deepEqual(await snapshot(), [false, 3, 0, 5000])
-    const saved = await buy('save-wish', 3)
-    assert.equal(saved.status, 201)
+    // Failing the last write must undo the purchase, including the account debit.
+    await db.execute(`CREATE TRIGGER fail_receipt BEFORE INSERT ON ledger_requests
+      WHEN NEW.request_id='save-wish' BEGIN SELECT RAISE(ABORT, 'fixture failure'); END`)
+    assert.equal((await buy('save-wish', 3)).status, 500)
+    assert.deepEqual(await snapshot(), [false, 3, 0, 5000])
+    await db.execute('DROP TRIGGER fail_receipt')
+    const [saved, retried] = await Promise.all([buy('save-wish', 3), buy('save-wish', 3)])
+    assert.deepEqual([saved.status, retried.status], [201, 201])
     const purchase = await saved.json()
+    assert.deepEqual(await retried.json(), purchase)
     await conflict(await buy('different-request', 3))
     assert.deepEqual(await snapshot(), [true, 4, 1, 3500])
 
@@ -110,19 +117,33 @@ async function main() {
     assert.deepEqual(await snapshot(), [false, 5, 1, 3500])
     assert.equal((await db.execute('SELECT id FROM transactions')).rows[0].id, purchase.id)
 
-    const second = await buy('fresh-form', reopened.revision)
-    assert.equal(second.status, 201)
-    const latest = await second.json()
+    const keys = ['fresh-form', 'other-tab']
+    const competing = await Promise.all(keys.map(key => buy(key, reopened.revision)))
+    assert.deepEqual(competing.map(r => r.status).sort(), [201, 400])
+    const winner = competing.findIndex(r => r.ok)
+    await conflict(competing[1 - winner])
+    const latest = await competing[winner].json()
+    const replay = () => buy(keys[winner], reopened.revision)
     assert.notEqual(latest.id, purchase.id)
     assert.equal((await (await undo()).json()).is_done, true)
     assert.deepEqual(await snapshot(), [true, 6, 2, 2000])
 
-    // Completion is independent: removing the expense must not reopen the item.
+    // Later expense edits and deletions survive even if the purchase receipt is retried.
+    const txContext = { params: Promise.resolve({ id: latest.id }) }
+    const edited = await editTransaction(request('PATCH', {
+      previous: latest, amount: 1300, content: 'edited purchase',
+    }, 'edit-purchase'), txContext)
+    assert.equal(edited.status, 200)
+    const revised = await edited.json()
+    assert.equal(revised.amount, 1300)
+    await conflict(await replay())
+    assert.deepEqual(await snapshot(), [true, 6, 2, 2200])
     const erasePurchase = () => eraseTransaction(request('DELETE', {
-      previous: latest,
-      expected_assets: [{ id: 'a', name: 'a', group_type: 'bank', balance: 2000, balance_date: '' }],
-    }, 'erase-purchase'), { params: Promise.resolve({ id: latest.id }) })
+      previous: revised,
+      expected_assets: [{ id: 'a', name: 'a', group_type: 'bank', balance: 2200, balance_date: '' }],
+    }, 'erase-purchase'), txContext)
     assert.equal((await erasePurchase()).status, 200)
+    await conflict(await replay())
     assert.deepEqual(await snapshot(), [true, 6, 1, 3500])
     assert.equal((await db.execute('SELECT id FROM transactions')).rows[0].id, purchase.id)
     await conflict(await buy('still-complete', 6))
@@ -134,6 +155,7 @@ async function main() {
     assert.equal(replacement.status, 201)
     const replacementId = (await replacement.json()).id
     assert.notEqual(replacementId, latest.id)
+    await conflict(await replay())
     assert.equal((await (await rebuy()).json()).id, replacementId)
     assert.equal((await (await erasePurchase()).json()).duplicate, true)
     assert.deepEqual(await snapshot(), [true, 8, 2, 2000])
