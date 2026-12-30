@@ -435,7 +435,19 @@ async function main() {
     )
     assert.equal((restored.transaction as any).id, recoverable.id)
     assert.equal(await balance(emergency), 450_100)
+    success(await write('update_transaction', { transaction_id: recoverable.id, changes: { amount: 200 } }))
     success(await write('delete_transaction', { transaction_id: recoverable.id }))
+    // A replay is the old receipt, not permission to restore a previous version.
+    const replay = await ledgerWrite(
+      'operator.restore_transaction', 'restore-fixture', { audit_id: auditRow.id },
+      () => assert.fail('the same restore request must not run again'),
+    )
+    assert.equal(replay.duplicate, true)
+    await assert.rejects(ledgerWrite(
+      'operator.restore_transaction', 'restore-stale', { audit_id: auditRow.id },
+      (tx) => restoreTransaction(tx, 'restore-stale', String(auditRow.id)),
+    ), { code: 'CONFLICT' })
+    assert.equal(await balance(emergency), 450_000)
     const nextAudit = (
       await db.execute({
         sql: "SELECT id FROM ledger_audit WHERE entity_id=? AND action='delete' ORDER BY rowid DESC LIMIT 1",
@@ -445,12 +457,13 @@ async function main() {
     success(
       await write('set_asset_balance', { asset_id: emergency, balance: 450_100, as_of: today }),
     )
-    await ledgerWrite(
+    const latest = await ledgerWrite(
       'operator.restore_transaction',
       'restore-after-checkpoint',
       { audit_id: nextAudit.id },
       (tx) => restoreTransaction(tx, 'restore-after-checkpoint', String(nextAudit.id)),
     )
+    assert.equal((latest.transaction as any).amount, 200)
     assert.equal(
       await balance(emergency),
       450_100,

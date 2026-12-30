@@ -151,7 +151,9 @@ export async function ledgerWrite(
     fail('MISSING_INFORMATION', '재시도에 유지할 request_id가 필요합니다.', {
       fields: ['request_id'],
     })
-  await initDb()
+  // Operator recovery runs against an existing schema. Even a rejected
+  // restore must not run startup migrations outside the write transaction.
+  if (operation !== 'operator.restore_transaction') await initDb()
   const hash = ledgerPayloadHash(operation, payload)
   let tx: LedgerTx | undefined
   for (let i = 0; !tx; i++) {
@@ -582,33 +584,48 @@ export async function deleteTransaction(tx: LedgerTx, requestId: string, old: Tr
     recovery: 'ledger_audit.before_json',
   }
 }
-export async function restoreTransaction(tx: LedgerTx, requestId: string, auditId: string) {
+async function readTransactionRecovery(tx: LedgerTx, auditId: string) {
   const row = (
     await tx.execute({
-      sql: "SELECT *,rowid AS audit_sequence FROM ledger_audit WHERE id=? AND entity='transaction' AND action='delete'",
+      sql: `SELECT id, entity_id, created_at, before_json, rowid AS audit_sequence
+            FROM ledger_audit WHERE id=? AND entity='transaction' AND action='delete'`,
       args: [auditId],
     })
   ).rows[0]
   if (!row) fail('NOT_FOUND', '삭제 이력을 찾을 수 없습니다.')
-  const old = JSON.parse(String(row.before_json)) as Transaction
+  let old: Transaction
+  try {
+    old = JSON.parse(String(row.before_json))
+  } catch {
+    fail('INVALID_TARGET', '거래 삭제 이력을 읽을 수 없습니다.')
+  }
+  if (!old || typeof old.id !== 'string' || !old.id.trim() || old.id !== row.entity_id ||
+      typeof old.created_at !== 'string' || !Number.isFinite(Date.parse(old.created_at)))
+    fail('INVALID_TARGET', '거래 삭제 이력의 ID와 생성 시각을 확인해주세요.')
+  const fields = Object.fromEntries(transactionFields.map((k) => [k, old[k as keyof Transaction]]))
+  const candidate = transactionInput(fields)
+  const assets = [candidate.asset_id, candidate.from_asset_id, candidate.to_asset_id].filter(Boolean)
+  const effects = old.balance_effects
+  if (effects !== undefined && (!effects || typeof effects !== 'object' || Array.isArray(effects) ||
+      Object.entries(effects).some(([id, applied]) => !assets.includes(id) || typeof applied !== 'boolean')))
+    fail('INVALID_TARGET', '거래 삭제 이력의 계좌별 반영 상태를 확인해주세요.')
   if (
     (await tx.execute({ sql: 'SELECT id FROM transactions WHERE id=?', args: [old.id] })).rows
       .length
   )
     fail('INVALID_TARGET', '이미 존재하는 거래는 복구할 수 없습니다.')
-  // The linked month belongs to the last deletion. A prior snapshot can
-  // predate a restore, a move to another month and a second deletion.
+  // A prior snapshot can predate a restore, a change and a second deletion,
+  // even for a transaction that never had a recurring entry.
   const superseded = await tx.execute({
-    sql: `SELECT 1 FROM ledger_audit a JOIN recurring_entries e ON e.transaction_id=a.entity_id
-          WHERE a.entity='transaction' AND a.entity_id=? AND a.action='delete' AND a.rowid>? LIMIT 1`,
+    sql: `SELECT 1 FROM ledger_audit
+          WHERE entity='transaction' AND entity_id=? AND rowid>? LIMIT 1`,
     args: [old.id, row.audit_sequence],
   })
   if (superseded.rows.length)
-    fail('CONFLICT', '이후에 다시 삭제된 반복 거래입니다. 가장 최근 삭제 이력을 확인해주세요.')
-  await syncRecurringEntry(tx, old.id, { restoreDate: old.date })
+    fail('CONFLICT', '이후에 변경된 거래입니다. 가장 최근 삭제 이력을 확인해주세요.')
   const included: string[] = [],
     excluded: string[] = []
-  for (const [id, applied] of Object.entries(old.balance_effects ?? {})) {
+  for (const [id, applied] of Object.entries(effects ?? {})) {
     const newer = (
       await tx.execute({
         sql: "SELECT id FROM ledger_audit WHERE entity='asset' AND entity_id=? AND action='set_balance' AND rowid>? LIMIT 1",
@@ -617,18 +634,34 @@ export async function restoreTransaction(tx: LedgerTx, requestId: string, auditI
     ).rows.length
     if (!newer) (applied ? excluded : included).push(id)
   }
-  return saveTransaction(
-    tx,
-    requestId,
-    {
-      ...Object.fromEntries(transactionFields.map((k) => [k, old[k as keyof Transaction]])),
-      balance_included_asset_ids: included,
-      balance_excluded_asset_ids: excluded,
-    },
-    undefined,
-    false,
-    { id: old.id, created_at: old.created_at },
-  )
+  return {
+    audit: { id: row.id, entity_id: row.entity_id, created_at: row.created_at },
+    original: { id: old.id, created_at: old.created_at },
+    candidate,
+    input: { ...fields, balance_included_asset_ids: included, balance_excluded_asset_ids: excluded },
+  }
+}
+
+// Never use withLedgerRead here. It initializes and migrates the database.
+export async function previewTransactionRecovery(auditId: string) {
+  const tx = await db.transaction('read')
+  try {
+    const { audit, candidate, input } = await readTransactionRecovery(tx, auditId)
+    candidate.balance_effects = Object.fromEntries([
+      ...input.balance_included_asset_ids.map(id => [id, false]),
+      ...input.balance_excluded_asset_ids.map(id => [id, true]),
+    ])
+    await validateTransaction(tx, candidate)
+    return audit
+  } finally {
+    tx.close()
+  }
+}
+
+export async function restoreTransaction(tx: LedgerTx, requestId: string, auditId: string) {
+  const { original, candidate, input } = await readTransactionRecovery(tx, auditId)
+  await syncRecurringEntry(tx, original.id, { restoreDate: candidate.date })
+  return saveTransaction(tx, requestId, input, undefined, false, original)
 }
 function checkPrimitiveFields(data: Data, bools: string[], strings: string[], numbers: string[]) {
   for (const field of bools)
