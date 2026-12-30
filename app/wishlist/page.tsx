@@ -12,7 +12,8 @@ type TypeTab = 'all' | 'wish' | 'event'
 type SortKey = 'priority' | 'date' | 'added'
 
 export default function WishlistPage() {
-  const { wishlist, ready } = useStore()
+  const { wishlist, ready, failedLoads } = useStore()
+  const unavailable = failedLoads.includes('wishlist')
   const [formOpen, setFormOpen] = useState(false)
   const [editing, setEditing] = useState<WishlistItem | null>(null)
   const [statusTab, setStatusTab] = useState<StatusTab>('pending')
@@ -57,7 +58,7 @@ export default function WishlistPage() {
   const tabCls = (active: boolean) =>
     `px-3 py-1.5 rounded-lg text-sm font-medium transition-colors ${active ? 'bg-[var(--color-primary)] text-white' : 'text-[var(--color-text-sub)] hover:bg-[var(--color-surface-sub)]'}`
 
-  const pendingCount = wishlist.filter(i => !i.is_done).length
+  const pendingCount = unavailable ? 0 : wishlist.filter(i => !i.is_done).length
 
   return (
     <>
@@ -66,8 +67,9 @@ export default function WishlistPage() {
         <div className="flex items-center justify-between">
           <h1 className="text-xl font-bold text-[var(--color-text)]">위시리스트</h1>
           <button
+            disabled={unavailable}
             onClick={() => { setEditing(null); setFormOpen(true) }}
-            className="flex h-11 items-center gap-1.5 rounded-xl bg-[var(--color-primary)] px-4 text-sm font-semibold text-white"
+            className="disabled:opacity-50 flex h-11 items-center gap-1.5 rounded-xl bg-[var(--color-primary)] px-4 text-sm font-semibold text-white"
           >
             <Plus size={16} />
             항목 추가
@@ -102,7 +104,9 @@ export default function WishlistPage() {
         </div>
 
         {/* 목록 */}
-        {filtered.length === 0 ? (
+        {unavailable ? (
+          <p className="text-sm text-[var(--color-text-sub)]">위시리스트를 불러오지 못했습니다.</p>
+        ) : filtered.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-16 gap-4">
             <div className="w-14 h-14 rounded-full bg-[var(--color-surface-sub)] flex items-center justify-center">
               <Star size={28} className="text-[var(--color-text-placeholder)]" />
@@ -132,7 +136,8 @@ export default function WishlistPage() {
         )}
       </div>
 
-      <WishlistForm open={formOpen} onClose={handleClose} editing={editing} />
+      {formOpen && <WishlistForm key={editing ? `${editing.id}:${editing.revision}` : 'new'}
+        onClose={handleClose} editing={editing} onReload={setEditing} />}
     </>
   )
 }

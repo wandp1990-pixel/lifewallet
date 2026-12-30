@@ -2,7 +2,7 @@
 
 import { useLedgerRequest } from '@/lib/use-ledger-request'
 import { parseWonInput, wonInputProps } from '@/lib/won-input'
-import { useLayoutEffect, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { Trash2 } from 'lucide-react'
 import SlideUpSheet from '@/components/ui/SlideUpSheet'
 import ConfirmDialog from '@/components/ui/ConfirmDialog'
@@ -185,7 +185,9 @@ export function useAssetDelete(onDeleted?: () => void) {
 
 export default function AssetForm({ open, onClose, editing }: Props) {
   const ledgerRequest = useLedgerRequest()
-  const { addAsset, updateAsset, assets, categories, recoverAsset } = useStore()
+  const { assetsChanged, categories, recoverAsset, failedLoads, refresh } = useStore()
+  const missing = failedLoads.includes('assets') || failedLoads.includes('categories')
+  const session = useRef({})
   const assetCategories = categories.filter(c => c.type === 'asset' && c.visible)
   const [form, setForm] = useState<FormState>(editing ? assetToForm(editing) : DEFAULT_FORM)
   // 편집 중 목록이 새로고침돼도 저장과 삭제 모두 처음 본 값과 비교한다.
@@ -199,6 +201,7 @@ export default function AssetForm({ open, onClose, editing }: Props) {
   // 닫혀 있는 동안 거래로 잔액이 바뀌어도 낡은 값이 남지 않도록 열릴 때마다 재동기화. → DESIGN.md LF7
   useLayoutEffect(() => {
     if (!open) return
+    session.current = {}
     setForm(editing ? assetToForm(editing) : { ...DEFAULT_FORM, balance_date: todayStr() })
     setOriginal(editing)
     setError('')
@@ -215,7 +218,7 @@ export default function AssetForm({ open, onClose, editing }: Props) {
   }
 
   async function handleSubmit() {
-    if (busy) return
+    if (busy || missing) return
     if (!form.name.trim()) { setError('자산 이름을 입력해주세요'); return }
     const debt = isDebtAssetType(form.group_type)
     const balance = parseWonInput(form.balance, !debt)
@@ -277,15 +280,14 @@ export default function AssetForm({ open, onClose, editing }: Props) {
         method: original ? 'PATCH' : 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
-      })
+      }, session.current)
       const data = await res.json()
       if (!res.ok || !data?.id || (original && data.id !== original.id)) {
         if (original) recoverAsset(original.id, res.status, data?.error_detail)
         setError(res.status < 500 && typeof data?.error === 'string' ? data.error : '저장 결과를 확인하지 못했습니다. 다시 시도해주세요.')
         return
       }
-      if (original) updateAsset(data)
-      else if (!assets.some(asset => asset.id === data.id)) addAsset(data)
+      await assetsChanged()
       onClose()
     } catch {
       setError('저장 결과를 확인하지 못했습니다. 다시 시도해주세요.')
@@ -297,7 +299,7 @@ export default function AssetForm({ open, onClose, editing }: Props) {
   const deleteBtn = original ? (
     <button
       type="button"
-      disabled={busy}
+      disabled={busy || missing}
       onClick={() => requestDelete(original)}
       className="inline-flex h-11 w-11 items-center justify-center rounded-xl hover:bg-[var(--color-surface-sub)] transition-colors"
       aria-label="삭제"
@@ -559,12 +561,17 @@ export default function AssetForm({ open, onClose, editing }: Props) {
           </div>
         )}
 
-        {error && <p role="alert" className="text-sm text-[var(--color-expense)] font-medium">{error}</p>}
+        {missing ? (
+          <div role="alert" className="text-sm">
+            자산 또는 분류를 불러오지 못했습니다. 입력은 유지됩니다.
+            <button type="button" className="min-h-11 px-2 text-[var(--color-primary)]" onClick={() => void refresh()}>다시 시도</button>
+          </div>
+        ) : error && <p role="alert" className="text-sm text-[var(--color-expense)] font-medium">{error}</p>}
 
         <button
           type="button"
           onClick={handleSubmit}
-          disabled={saving}
+          disabled={saving || missing}
           className="w-full h-14 rounded-xl bg-[var(--color-primary)] text-white text-[15px] font-semibold hover:bg-[var(--color-primary-hover)] transition-colors disabled:opacity-50"
         >
           {saving ? '저장 중…' : '저장'}

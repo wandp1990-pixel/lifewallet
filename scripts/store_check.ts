@@ -2,9 +2,56 @@ import assert from 'node:assert/strict'
 import { setTimeout as delay } from 'node:timers/promises'
 import { affectedLedgerQuery, isDeletedAsset } from '../lib/ledger-cache'
 import { formatNetFlow } from '../lib/utils'
-import { createStoreLoader, type StoreState } from '../lib/store-load'
+import { createStoreLoader, isSyncKey, syncPlans, type StoreState } from '../lib/store-load'
+import { createLedgerRequest } from '../lib/use-ledger-request'
+
+async function checkRequestKeys() {
+  const keys: string[] = []
+  const request = createLedgerRequest()
+  const original = globalThis.fetch
+  const first = {}, next = {}
+  const post = (draft: object) => request('/api/transactions', {
+    method: 'POST', body: JSON.stringify({ amount: 1000 }),
+  }, draft)
+  try {
+    const transient = [503, 408, 425, 429]
+    const responses = [null, ...transient.map(status => new Response('', { status })), Response.json({}), new Response('{')]
+    globalThis.fetch = async (_, init) => {
+      const key = new Headers(init?.headers).get('Idempotency-Key')
+      assert.ok(key)
+      keys.push(key)
+      const response = responses.shift()
+      if (response === null) throw new Error('offline')
+      return response ?? Response.json({ id: 'saved' }, { status: 201 })
+    }
+    await assert.rejects(post(first), /offline/)
+    for (const status of transient) assert.equal((await post(first)).status, status)
+    await assert.rejects(post(first))
+    await assert.rejects(post(first))
+    assert.equal(new Set(keys).size, 1)
+    await post(next)
+    assert.notEqual(keys.at(-1), keys[0])
+    await post(first)
+    assert.equal(keys.at(-1), keys[0])
+    await post(first)
+    assert.notEqual(keys.at(-1), keys[0])
+  } finally {
+    globalThis.fetch = original
+  }
+}
 
 async function main() {
+  await checkRequestKeys()
+  assert.ok(!isSyncKey('unrelated') && !isSyncKey('__proto__'))
+  assert.ok(isSyncKey('lw_recurring_changed'))
+  const recurring = syncPlans.lw_recurring_changed.impact
+  assert.ok(affectedLedgerQuery('/api/recurring?month_start_day=25', recurring))
+  assert.ok(affectedLedgerQuery('/api/report?month=5', recurring))
+  assert.ok(!affectedLedgerQuery('/api/transactions', recurring))
+  assert.equal(syncPlans.lw_memos_changed.impact, null)
+  assert.ok(!affectedLedgerQuery('/api/transactions', syncPlans.lw_budget_changed.impact))
+  for (const key of ['/api/transactions', '/api/summary', '/api/report', '/api/recurring', ['asset-history', 'cash']])
+    assert.ok(affectedLedgerQuery(key, syncPlans.lw_category_deleted.impact))
   assert.deepEqual([-1000, 0, 1000].map(formatNetFlow), ['-1,000원', '0원', '+1,000원'])
   const affected = (key: unknown) => affectedLedgerQuery(key, { transactions: true })
   for (const key of ['/api/transactions?from=2025-01-01&to=2025-12-31', '/api/transactions/detail',
@@ -60,7 +107,35 @@ async function main() {
   await loader.refreshSavingsGoals()
   await loader.refreshWishlist()
   assert.deepEqual(calls.slice(beforeGoalRefresh), ['/api/assets', '/api/savings', '/api/wishlist'])
+  await loader.sync('lw_category_deleted')
+  assert.deepEqual(calls.slice(-2), ['/api/categories', '/api/budget'])
+  await loader.sync('lw_memos_changed')
+  assert.equal(calls.at(-1), '/api/memos')
+  unavailable.add('/api/assets')
+  await loader.sync('lw_assets_changed')
+  assert.deepEqual(state.failedLoads, ['assets'])
+  unavailable.clear()
+  const reconnect = calls.length
+  await loader.sync(null)
+  await delay(15)
+  assert.deepEqual(calls.slice(reconnect), calls.slice(0, 6))
+  assert.deepEqual(state.failedLoads, [])
   loader.dispose()
+
+  // A partial refresh can finish after the other five initial reads.
+  const initialReads: ((rows: unknown[]) => void)[] = []
+  const initialState: Partial<StoreState> = {}
+  const boot = createStoreLoader(() => new Promise(resolve => initialReads.push(resolve)), patch => Object.assign(initialState, patch))
+  const initial = boot.refresh()
+  const debit = boot.sync('lw_transactions_changed')
+  initialReads.slice(0, 6).forEach(resolve => resolve([]))
+  await initial
+  assert.ok(!initialState.ready)
+  initialReads[6]([{ id: 'cash', balance: 9000 }])
+  await debit
+  assert.equal(initialState.ready, true)
+  assert.equal(initialState.assets?.[0].balance, 9000)
+  boot.dispose()
 
   // A tab update must fetch both budget inputs, even while unrelated data is offline.
   const reads: ((rows: unknown[]) => void)[] = []
@@ -107,6 +182,34 @@ async function main() {
   assert.deepEqual(linkedState.savingsGoals, [{ id: 'goal', asset_id: '', current_amount: 80000 }])
   linked.dispose()
 
+  // A later purchase updates the item and the balance together. An old read
+  // or a partial failure cannot restore an earlier completion state.
+  const wishReads: { path: string; resolve: (rows: unknown[]) => void; reject: (err: Error) => void }[] = []
+  const wishState: Partial<StoreState> = {}
+  const wishes = createStoreLoader(path => new Promise((resolve, reject) =>
+    wishReads.push({ path, resolve, reject })), patch => Object.assign(wishState, patch))
+  const prior = wishes.refreshWishlist()
+  const purchase = wishes.refreshWishlist(true)
+  assert.deepEqual(wishReads.map(r => r.path), ['/api/wishlist', '/api/wishlist', '/api/assets'])
+  wishReads[1].resolve([{ id: 'bag', revision: 1, is_done: true }])
+  wishReads[2].resolve([{ id: 'bank', balance: 9000 }])
+  assert.equal((await purchase)?.[0].is_done, true)
+  wishReads[0].resolve([{ id: 'bag', revision: 0, is_done: false }])
+  assert.equal(await prior, null)
+  assert.equal(wishState.wishlist?.[0].revision, 1)
+  assert.equal(wishState.assets?.[0].balance, 9000)
+  const offline = wishes.refreshWishlist()
+  wishReads[3].reject(new Error('offline'))
+  assert.equal(await offline, null)
+  assert.equal(wishState.wishlist?.[0].is_done, true)
+  assert.deepEqual(wishState.failedLoads, ['wishlist'])
+  const undo = wishes.refreshWishlist()
+  wishReads[4].resolve([{ id: 'bag', revision: 2, is_done: false }])
+  assert.equal((await undo)?.[0].is_done, false)
+  assert.equal(wishState.assets?.[0].balance, 9000)
+  assert.deepEqual(wishState.failedLoads, [])
+  wishes.dispose()
+
   // Older balance reads finishing after a newer read or save cannot replace it.
   const pending: ((rows: unknown[]) => void)[] = []
   const balances: number[] = []
@@ -121,12 +224,12 @@ async function main() {
   await slow
   assert.deepEqual(balances, [20])
   const stale = assets.refreshAssets()
-  assets.changed(['assets'])
+  const saved = assets.sync('lw_assets_changed')
   pending[2]([{ balance: 10 }])
   await stale
   assert.deepEqual(balances, [20])
   pending[3]([{ balance: 30 }])
-  await delay(0)
+  await saved
   assert.deepEqual(balances, [20, 30])
   const late = assets.refreshAssets()
   assets.dispose()

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import db from '@/lib/db'
 import { requestKey } from '@/lib/ledger-api'
 import { fail, validDate } from '@/lib/ledger-errors'
@@ -19,16 +20,24 @@ export function rowToMemo(row: Record<string, unknown>): Memo {
   }
 }
 
-async function readFields(req: Request) {
-  const body = await req.json().catch(() => null)
+export async function readMemoInput(req: Request): Promise<Record<string, unknown>> {
+  const raw = await req.text()
+  if (!raw && req.method === 'DELETE') return {}
+  let body
+  try { body = JSON.parse(raw) } catch { fail('INVALID_INPUT', '메모 입력 형식을 확인해 주세요.') }
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
     fail('INVALID_INPUT', '메모 입력 형식을 확인해 주세요.')
   }
+  return body
+}
+
+function memoFields(body: Record<string, unknown>) {
   const fields: Partial<MemoFields> = {}
   for (const key of ['date', 'title', 'content', 'color'] as const) {
-    if (body[key] === undefined) continue
-    if (typeof body[key] !== 'string') fail('INVALID_INPUT', '메모 입력 형식을 확인해 주세요.')
-    fields[key] = body[key].trim()
+    const value = body[key]
+    if (value === undefined) continue
+    if (typeof value !== 'string') fail('INVALID_INPUT', '메모 입력 형식을 확인해 주세요.')
+    fields[key] = value.trim()
   }
   if (fields.date && !validDate(fields.date)) fail('INVALID_DATE', '메모 날짜를 확인해 주세요.')
   if (fields.color && !/^#[0-9a-f]{6}$/i.test(fields.color)) fail('INVALID_INPUT', '메모 색상을 확인해 주세요.')
@@ -40,17 +49,23 @@ async function readFields(req: Request) {
   return fields
 }
 
-async function findMemo(id: string, client: LedgerTx | typeof db): Promise<Memo> {
+export async function findMemo(id: string, client: LedgerTx | typeof db, previous?: unknown): Promise<Memo> {
   const { rows } = await client.execute({ sql: 'SELECT * FROM memos WHERE id=?', args: [id] })
   if (!rows[0]) fail('NOT_FOUND', '해당 메모를 찾을 수 없습니다.')
-  return rowToMemo(rows[0])
+  const current = rowToMemo(rows[0])
+  if (previous !== undefined && !isDeepStrictEqual(previous, current))
+    fail('CONFLICT', '다른 곳에서 메모가 변경됐습니다. 최신 내용을 확인해 주세요.')
+  return current
 }
 
 export async function saveMemo(req: Request, id?: string): Promise<Memo> {
-  const fields = await readFields(req)
+  const body = await readMemoInput(req)
+  const fields = memoFields(body)
+  const previous = id ? body.previous : undefined
   const operation = id ? 'app.update_memo' : 'app.create_memo'
-  const result = await ledgerWrite(operation, requestKey(req), { id: id ?? null, fields }, async tx => {
-    const current = id ? await findMemo(id, tx) : {
+  const payload = { id: id ?? null, fields, ...(previous !== undefined && { previous }) }
+  const result = await ledgerWrite(operation, requestKey(req), payload, async tx => {
+    const current = id ? await findMemo(id, tx, previous) : {
       id: generateId('memo'), date: '', title: '', content: '', color: '', pinned: false,
       created_at: new Date().toISOString(),
     }

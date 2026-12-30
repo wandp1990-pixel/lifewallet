@@ -5,7 +5,7 @@ import TransactionBalancePreview, { NewTransactionPreview } from './TransactionB
 import { useTransactionEdit } from './useTransactionEdit'
 import { useLedgerRequest } from '@/lib/use-ledger-request'
 
-import { useState, useEffect, useLayoutEffect } from 'react'
+import { useState, useEffect, useLayoutEffect, useRef } from 'react'
 import { formatWonInput, parseWonInput, wonInputProps } from '@/lib/won-input'
 import { appendDigit, evaluateAmount, type Op } from './transactionInput'
 import type { ReactNode } from 'react'
@@ -81,6 +81,7 @@ function isSheetTxType(type: string): type is TxType {
 
 export default function AddTransactionSheet({ open, onClose, recurringList, monthStartDay, mode = 'new', initial, transactionId, defaultDate, recurringDraft }: Props) {
   const ledgerRequest = useLedgerRequest()
+  const session = useRef({})
   const { categories, assets, transactionsChanged } = useStore()
 
   const [type, setType] = useState<TxType>('expense')
@@ -150,12 +151,13 @@ export default function AddTransactionSheet({ open, onClose, recurringList, mont
   const draft = useTransactionEdit(mode === 'edit' ? initial : undefined, open ? fields : null, date)
   const fieldsReady = !templateChanged && !alreadyApplied && !!date && date <= todayStr() &&
     calculation.canSave && fee !== null && validateFormTransaction(fields, date, assets, categories, draft.previous) === null
-  const isValid = fieldsReady && !!draft.guard
+  const isValid = fieldsReady && !!draft.guard && !draft.notice
 
   // Load the selected date before the sheet is interactive. A background
   // refresh of the same entry must not reset an edit in progress.
   useLayoutEffect(() => {
     if (!open) return
+    session.current = {}
     draft.reset()
     if (mode === 'edit' && initial) {
       const rawType = initial.type
@@ -300,11 +302,12 @@ export default function AddTransactionSheet({ open, onClose, recurringList, mont
         method: mode === 'edit' && transactionId ? 'PATCH' : 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
-      })
+      }, session.current)
       if (res.ok) {
         // A date edit can change the applied month under another cached cutoff.
         transactionsChanged({ recurring: payload.month_start_day !== undefined || res.headers.get('X-Recurring-Moved') === '1' })
         if (continueAdding) {
+          session.current = {}
           draft.reset()
           resetCalc('')
           setFeeStr('')
@@ -413,7 +416,7 @@ export default function AddTransactionSheet({ open, onClose, recurringList, mont
           </div>
         </div>
 
-        {(inputError || draft.notice || saveError) && <p role="alert" className="px-4 pb-2 text-sm text-[var(--color-expense)]">{inputError || draft.notice || saveError}</p>}
+        {(draft.notice || inputError || saveError) && <p role="alert" className="px-4 pb-2 text-sm text-[var(--color-expense)]">{draft.notice || inputError || saveError}</p>}
         {fieldsReady && draft.creation && !draft.creation.guard && (
           <button type="button" className="shrink-0 px-4 pb-2 text-left text-sm font-medium text-[var(--color-primary)] underline"
             onClick={() => {

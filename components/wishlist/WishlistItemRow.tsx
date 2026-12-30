@@ -19,6 +19,7 @@ export default function WishlistItemRow({ item, onEdit }: Props) {
   const { save, saving, error, setError } = useWishlistMutation()
   const [menuOpen, setMenuOpen] = useState(false)
   const [dialog, setDialog] = useState<{ action: 'complete' | 'undo' | 'delete'; item: WishlistItem } | null>(null)
+  const changed = !!dialog && dialog.item.revision !== item.revision
 
   function openDialog(action: 'complete' | 'undo' | 'delete') {
     setMenuOpen(false)
@@ -27,7 +28,7 @@ export default function WishlistItemRow({ item, onEdit }: Props) {
   }
 
   async function confirmAction() {
-    if (!dialog || saving) return
+    if (!dialog || saving || changed) return
     const ok = dialog.action === 'undo'
       ? await save('PATCH', dialog.item, { is_done: false })
       : await save('DELETE', dialog.item)
@@ -50,16 +51,16 @@ export default function WishlistItemRow({ item, onEdit }: Props) {
         {/* 내용 */}
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
-            <p className={`text-[15px] font-medium text-[var(--color-text)] ${item.is_done ? 'line-through text-[var(--color-text-sub)]' : ''}`}>
+            <p className={`break-all text-[15px] font-medium text-[var(--color-text)] ${item.is_done ? 'line-through text-[var(--color-text-sub)]' : ''}`}>
               {item.name}
             </p>
             <span className="text-xs text-[var(--color-text-sub)] bg-[var(--color-surface-sub)] px-1.5 py-0.5 rounded-full">
               {item.type === 'wish' ? '위시' : '경조사'}
             </span>
           </div>
-          <div className="flex items-center gap-3 mt-0.5">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-0.5">
             {item.price > 0 && (
-              <span className="text-sm font-semibold text-[var(--color-text-body)] tabular-nums">{formatAmount(item.price)}원</span>
+              <span className="break-all text-sm font-semibold text-[var(--color-text-body)] tabular-nums">{formatAmount(item.price)}원</span>
             )}
             <span className={`text-xs font-medium ${PRIORITY_COLORS[item.priority]}`}>{PRIORITY_LABELS[item.priority]}</span>
             {item.target_date && (
@@ -105,10 +106,12 @@ export default function WishlistItemRow({ item, onEdit }: Props) {
             <p className="text-[16px] font-semibold text-[var(--color-text)] mb-2">
               {dialog.action === 'undo' ? '완료를 취소할까요?' : '항목을 삭제할까요?'}
             </p>
-            <p className="text-sm text-[var(--color-text-sub)] mb-6">
+            <p className="break-all text-sm text-[var(--color-text-sub)] mb-6">
               ‘{dialog.item.name}’{dialog.action === 'undo' ? ' 항목을 미완료로 돌립니다.' : ' 항목을 삭제합니다.'} 이미 기록한 지출과 자산 잔액은 그대로 유지됩니다.
             </p>
-            {error && <p role="alert" className="mb-2 text-sm text-[var(--color-expense)]">{error}</p>}
+            {(changed || error) && <p role="alert" className="mb-2 text-sm text-[var(--color-expense)]">
+              {changed ? '항목이 변경됐습니다. 창을 닫고 다시 확인해주세요.' : error}
+            </p>}
             <div className="flex gap-3">
               <button
                 className="flex-1 h-12 rounded-xl border border-[var(--color-border)] text-[var(--color-text)] text-[15px] font-medium"
@@ -116,8 +119,8 @@ export default function WishlistItemRow({ item, onEdit }: Props) {
                 onClick={() => setDialog(null)}
               >취소</button>
               <button
-                className="flex-1 h-12 rounded-xl bg-[var(--color-expense)] text-white text-[15px] font-semibold"
-                disabled={saving}
+                className="flex-1 h-12 rounded-xl bg-[var(--color-expense)] text-white text-[15px] font-semibold disabled:opacity-50"
+                disabled={saving || changed}
                 onClick={confirmAction}
               >{dialog.action === 'undo' ? '완료 취소' : '삭제'}</button>
             </div>
@@ -128,6 +131,7 @@ export default function WishlistItemRow({ item, onEdit }: Props) {
       {dialog?.action === 'complete' && (
         <WishlistCompleteDialog
           item={dialog.item}
+          changed={changed}
           onConfirmDone={() => setDialog(null)}
           onCancel={() => setDialog(null)}
         />

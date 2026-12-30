@@ -56,18 +56,36 @@ async function main() {
     assert.deepEqual(await (await patch({ pinned: true }, 'pin')).json(), changed)
     assert.deepEqual(await list(), [second, changed])
 
-    const remove = () => DELETE(request('DELETE', undefined, 'memo-delete'), context)
+    // Two editors saw the same memo. Only the first may save or delete that version.
+    const edit = () => patch({ previous: changed, title: 'first edit' }, 'guarded-edit')
+    const updated = await (await edit()).json()
+    assert.deepEqual(updated, { ...changed, title: 'first edit' })
+    const stale = await patch({ previous: changed, title: 'late edit' })
+    assert.equal(stale.status, 400)
+    assert.equal((await stale.json()).error_detail.code, 'CONFLICT')
+    const staleDelete = await DELETE(request('DELETE', { previous: changed }), context)
+    assert.equal(staleDelete.status, 400)
+    assert.equal((await staleDelete.json()).error_detail.code, 'CONFLICT')
+    assert.deepEqual(await list(), [second, updated])
+    const revised = await (await patch({ previous: updated, content: 'private body v2' })).json()
+    assert.deepEqual(revised, { ...updated, content: 'private body v2' })
+    assert.deepEqual(await (await edit()).json(), revised)
+    assert.equal((await DELETE(request('DELETE', { previous: null }), context)).status, 400)
+    const remove = () => DELETE(request('DELETE', { previous: revised }, 'memo-delete'), context)
     assert.equal((await remove()).status, 200)
     assert.equal((await remove()).status, 200)
     assert.equal((await create()).status, 404)
     assert.equal((await patch({ pinned: true })).status, 404)
     assert.equal((await DELETE(request('DELETE'), context)).status, 404)
     assert.deepEqual(await list(), [second])
+    // Compatibility with existing clients that delete without a body.
+    assert.equal((await DELETE(request('DELETE'), { params: Promise.resolve({ id: second.id }) })).status, 200)
+    assert.deepEqual(await list(), [])
     const receipts = await db.execute('SELECT response_json FROM ledger_requests')
     for (const { response_json } of receipts.rows) {
       assert.doesNotMatch(String(response_json), /private body|memo fixture/)
     }
-    console.log('Memo checks passed')
+    console.log('Memo snapshot conflicts, retries, privacy and legacy calls passed')
   } finally {
     db.close()
     await rm(dir, { recursive: true, force: true })

@@ -23,7 +23,7 @@ interface Props {
 }
 
 export default function MemoDetail({ open, onClose, memo, onEdit }: Props) {
-  const { confirmDelete, openDelete, dialogProps } = useMemoDelete(memo?.id, onClose)
+  const { confirmDelete, openDelete, dialogProps } = useMemoDelete(memo, onClose)
 
   if (!memo) return null
   const colored = !!memo.color

@@ -15,7 +15,7 @@ type MenuAction = 'edit' | 'toggle-included' | 'delete'
 
 export default function AssetsPage() {
   const router = useRouter()
-  const { assets, ready, updateAsset, recoverAsset } = useStore()
+  const { assets, ready, assetsChanged, recoverAsset, failedLoads } = useStore()
   const ledgerRequest = useLedgerRequest()
   const [sheetOpen, setSheetOpen] = useState(false)
   const [editing, setEditing] = useState<Asset | null>(null)
@@ -103,7 +103,7 @@ export default function AssetsPage() {
         setMenuError(res.status < 500 && typeof updated?.error === 'string' ? updated.error : '집계 변경 결과를 확인하지 못했습니다. 다시 시도해주세요.')
         return
       }
-      updateAsset(updated)
+      await assetsChanged()
       setMenuOpen(null)
     } catch {
       setMenuError('집계 변경 결과를 확인하지 못했습니다. 다시 시도해주세요.')
@@ -118,6 +118,9 @@ export default function AssetsPage() {
         <p className="text-sm">불러오는 중…</p>
       </div>
     )
+  }
+  if (failedLoads.includes('assets') && !sheetOpen && !confirming) {
+    return <p role="alert" className="p-4 text-sm">자산을 불러오지 못했습니다. 다시 조회해주세요.</p>
   }
 
   return (

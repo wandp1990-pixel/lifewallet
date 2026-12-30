@@ -8,6 +8,7 @@ import { parseWonInput, wonInputProps } from '@/lib/won-input'
 
 import { useState, useEffect, useRef } from 'react'
 import { useRouter } from 'next/navigation'
+import Link from 'next/link'
 import { ChevronLeft, Trash2 } from 'lucide-react'
 import { transactionFields, validateFormTransaction } from '@/components/transaction/transactionFields'
 import { isDebtAssetType } from '@/lib/finance'
@@ -88,12 +89,24 @@ function txToForm(tx: Partial<Transaction>): FormState {
   }
 }
 
-export default function TransactionForm({ mode, initial, transactionId, wishlistItem }: Props) {
+function purchaseWarning(original: WishlistItem, latest: WishlistItem | undefined, unavailable: boolean) {
+  if (unavailable) return '위시리스트 또는 자산을 불러오지 못했습니다. 입력은 유지됩니다.'
+  if (!latest) return '삭제된 위시리스트 항목입니다.'
+  if (latest.is_done) return '이미 완료된 항목입니다. 기존 지출을 확인해주세요.'
+  if (latest.revision !== original.revision) return '위시리스트 항목이 변경됐습니다. 기존 지출을 확인한 뒤 다시 열어주세요.'
+  return ''
+}
+
+export default function TransactionForm({ mode, initial, transactionId, wishlistItem: purchase }: Props) {
   const ledgerRequest = useLedgerRequest()
+  const session = useRef({})
   const router = useRouter()
-  const { categories, assets, transactionsChanged, refreshWishlist } = useStore()
-  // A store refresh cannot upgrade an open purchase draft to a newer wishlist revision.
-  const [purchase] = useState(wishlistItem)
+  const { categories, assets, transactionsChanged, refreshWishlist, wishlist, failedLoads } = useStore()
+  const [purchaseResult, setPurchaseResult] = useState('')
+  const purchaseNotice = purchaseResult || (purchase && purchaseWarning(
+    purchase, wishlist.find(item => item.id === purchase.id),
+    failedLoads.includes('wishlist') || failedLoads.includes('assets'),
+  ))
 
   const [form, setForm] = useState<FormState>(() => txToForm(initial ?? {}))
   const [saving, setSaving] = useState(false)
@@ -154,10 +167,10 @@ export default function TransactionForm({ mode, initial, transactionId, wishlist
   })
   const draft = useTransactionEdit(mode === 'edit' ? initial : undefined, fields, form.date)
   const fieldError = fields && validateFormTransaction(fields, form.date, assets, categories, draft.previous)
-  const savingDisabled = saving || !!draft.notice || (!!draft.creation && !fieldError && !draft.guard)
+  const savingDisabled = saving || !!purchaseNotice || !!draft.notice || (!!draft.creation && !fieldError && !draft.guard)
 
   async function submit(continueAfter: boolean) {
-    if (busy) return
+    if (busy || purchaseNotice || draft.notice) return
     if (!fields) {
       setError(amount === null ? '금액은 1원 이상 100조 원 이하의 정수로 입력해주세요.' : '수수료와 이자는 0 이상 100조 원 이하의 정수로 입력해주세요.')
       return
@@ -194,20 +207,35 @@ export default function TransactionForm({ mode, initial, transactionId, wishlist
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload),
-          })
+          }, session.current)
 
       if (!res.ok) {
         const data = await res.json()
         draft.handleConflict(data?.error_detail)
         if (data?.error_detail?.code === 'ALREADY_APPLIED') transactionsChanged({ recurring: true })
-        if (purchase && (data?.error_detail?.code === 'CONFLICT' || res.status === 404)) void refreshWishlist()
+        if (purchase && (data?.error_detail?.code === 'CONFLICT' || res.status === 404)) {
+          if (data?.error_detail?.code === 'CONFLICT') setPurchaseResult(data.error)
+          await refreshWishlist({ purchase: true })
+        }
         setError(data.error ?? '저장 중 오류가 발생했습니다')
         return
       }
 
+      if (purchase) {
+        const saved = await res.json()
+        if (!saved?.id || saved.type !== 'expense') throw new Error('Invalid purchase receipt')
+        const items = await refreshWishlist({ notify: true, purchase: true })
+        const item = items?.find(row => row.id === purchase.id)
+        if (items && (!item?.is_done || item.revision !== purchase.revision + 1)) {
+          setPurchaseResult('구매 지출 저장 후 위시리스트가 변경됐습니다. 현재 내역을 확인해주세요.')
+          return
+        }
+        router.back()
+        return
+      }
       transactionsChanged({ recurring: payload.month_start_day !== undefined || res.headers.get('X-Recurring-Moved') === '1' })
-      if (purchase) await refreshWishlist()
       if (continueAfter) {
+        session.current = {}
         draft.reset()
         setForm(f => ({ ...f, amount: '', content: '', note: '', fee: '' }))
       } else {
@@ -261,11 +289,16 @@ export default function TransactionForm({ mode, initial, transactionId, wishlist
           )}
         </div>
 
-        {(draft.notice || error) && (
+        {purchaseNotice ? (
+          <div role="alert" className="px-4 pb-3 text-sm font-medium">
+            <p className="text-[var(--color-expense)]">{purchaseNotice}</p>
+            <Link className="text-[var(--color-primary)]" href="/wishlist">위시리스트로 돌아가기</Link>
+          </div>
+        ) : (draft.notice || error) && (
           <p role="alert" className="px-4 pb-3 text-sm text-[var(--color-expense)] font-medium">{draft.notice || error}</p>
         )}
         {purchase ? (
-          <p className="px-4 pb-3 text-sm text-[var(--color-text-sub)]">지출을 저장하면 위시리스트의 ‘{purchase.name}’ 항목도 완료됩니다.</p>
+          !purchaseNotice && <p className="px-4 pb-3 text-sm break-all text-[var(--color-text-sub)]">지출을 저장하면 위시리스트의 ‘{purchase.name}’ 항목도 완료됩니다.</p>
         ) : (
           <div className="flex border-t border-[var(--color-border)]">
             {TYPES.map(t => (

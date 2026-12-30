@@ -20,7 +20,7 @@ interface CategoriesViewProps {
 
 export default function CategoriesView({ type }: CategoriesViewProps) {
   const ledgerRequest = useLedgerRequest()
-  const { categories, ready, failedLoads, applyCategorySettings } = useStore()
+  const { categories, ready, failedLoads, categoriesChanged, refreshBudgets } = useStore()
   const [draft, setDraft] = useState<{
     original: Category[]
     items: LocalCategory[]
@@ -94,11 +94,12 @@ export default function CategoriesView({ type }: CategoriesViewProps) {
       })
       const result = await res.json()
       if (!res.ok || !Array.isArray(result)) {
+        if (result?.error_detail?.code === 'CONFLICT') await refreshBudgets()
         setError(res.status < 500 && typeof result?.error === 'string'
           ? result.error : '저장 결과를 확인하지 못했습니다. 다시 시도해주세요.')
         return
       }
-      applyCategorySettings(result, deletedIds)
+      await categoriesChanged(deletedIds.length > 0)
       setDraft(null)
     } catch {
       setError('저장 결과를 확인하지 못했습니다. 변경 내용을 유지한 채 다시 시도해주세요.')

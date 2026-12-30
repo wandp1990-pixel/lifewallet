@@ -1,8 +1,8 @@
 import { ownerApi, requestKey } from '@/lib/ledger-api'
 import { NextRequest, NextResponse } from 'next/server'
-import { ledgerWrite } from '@/lib/ledger-service'
+import { ledgerWrite, onlyFields } from '@/lib/ledger-service'
 import { fail } from '@/lib/ledger-errors'
-import { saveMemo } from '../memo'
+import { findMemo, readMemoInput, saveMemo } from '../memo'
 
 async function handlePATCH(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params
@@ -11,7 +11,10 @@ async function handlePATCH(req: NextRequest, { params }: { params: Promise<{ id:
 
 async function handleDELETE(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params
-  await ledgerWrite('app.delete_memo', requestKey(req), { id }, async tx => {
+  const body = await readMemoInput(req)
+  onlyFields(body, ['previous'])
+  await ledgerWrite('app.delete_memo', requestKey(req), { id, ...body }, async tx => {
+    if (body.previous !== undefined) await findMemo(id, tx, body.previous)
     const deleted = await tx.execute({ sql: 'DELETE FROM memos WHERE id=?', args: [id] })
     if (!deleted.rowsAffected) fail('NOT_FOUND', '해당 메모를 찾을 수 없습니다.')
     return { ok: true }

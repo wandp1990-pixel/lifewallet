@@ -1,11 +1,11 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
 import { Pin, Trash2 } from 'lucide-react'
 import { useStore } from '@/lib/store'
 import { todayStr } from '@/lib/utils'
 import { useLedgerRequest } from '@/lib/use-ledger-request'
-import { useMemoDelete } from './useMemoDelete'
+import { memoConflict, useMemoDelete } from './useMemoDelete'
 import { MEMO_COLORS } from '@/lib/memoColors'
 import SlideUpSheet from '@/components/ui/SlideUpSheet'
 import ConfirmDialog from '@/components/ui/ConfirmDialog'
@@ -19,50 +19,59 @@ interface Props {
   defaultDate?: string
 }
 
-export default function MemoForm({ open, onClose, editing, defaultDate }: Props) {
-  const { addMemo, updateMemo } = useStore()
+export default function MemoForm({ open, ...props }: Props) {
+  // A reopened editor is a new draft, even if its text matches a failed request.
+  return open ? <MemoEditor key={props.editing?.id} {...props} /> : null
+}
+
+function MemoEditor({ onClose, editing: initial, defaultDate }: Omit<Props, 'open'>) {
+  const { memos, failedLoads, refreshMemos } = useStore()
   const ledgerRequest = useLedgerRequest()
-  const { confirmDelete, deleting, openDelete, dialogProps } = useMemoDelete(editing?.id, onClose)
-  const [date, setDate] = useState('')
-  const [hasDate, setHasDate] = useState(true)
-  const [title, setTitle] = useState('')
-  const [content, setContent] = useState('')
-  const [color, setColor] = useState('')
-  const [pinned, setPinned] = useState(false)
+  const [editing, setEditing] = useState(initial)
+  const { confirmDelete, deleting, openDelete, dialogProps } = useMemoDelete(editing, onClose)
+  const [date, setDate] = useState(() => editing?.date || defaultDate || todayStr())
+  const [hasDate, setHasDate] = useState(!editing || !!editing.date)
+  const [title, setTitle] = useState(editing?.title ?? '')
+  const [content, setContent] = useState(editing?.content ?? '')
+  const [color, setColor] = useState(editing?.color ?? '')
+  const [pinned, setPinned] = useState(editing?.pinned ?? false)
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState('')
+  const missing = failedLoads.includes('memos')
+  const latest = editing ? memos.find(m => m.id === editing.id) : undefined
+  const conflict = memoConflict(editing, latest)
+  const blocked = saving || deleting || confirmDelete || missing || !!conflict
 
-  useEffect(() => {
-    if (open) {
-      setSaveError('')
-      const initDate = editing ? editing.date : (defaultDate ?? todayStr())
-      setHasDate(editing ? !!editing.date : true)
-      setDate(initDate || todayStr())
-      setTitle(editing?.title ?? '')
-      setContent(editing?.content ?? '')
-      setColor(editing?.color ?? '')
-      setPinned(editing?.pinned ?? false)
-    }
-  }, [open, editing, defaultDate])
+  function reload() {
+    if (!latest) return
+    setEditing(latest)
+    setSaveError('')
+    setHasDate(!!latest.date)
+    setDate(latest.date || todayStr())
+    setTitle(latest.title)
+    setContent(latest.content)
+    setColor(latest.color)
+    setPinned(latest.pinned)
+  }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
-    if (saving || deleting || confirmDelete || (!title.trim() && !content.trim())) return
+    if (blocked || (!title.trim() && !content.trim())) return
     setSaving(true)
     setSaveError('')
     try {
-      const res = await ledgerRequest(editing ? `/api/memos/${editing.id}` : '/api/memos', {
+      const res = await ledgerRequest(editing ? `/api/memos/${encodeURIComponent(editing.id)}` : '/api/memos', {
         method: editing ? 'PATCH' : 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ date: hasDate ? date : '', title: title.trim(), content: content.trim(), color, pinned }),
+        body: JSON.stringify({ previous: editing ?? undefined, date: hasDate ? date : '', title: title.trim(), content: content.trim(), color, pinned }),
       })
       const data = await res.json()
       if (!res.ok || !data?.id || (editing && data.id !== editing.id)) {
+        if (res.status === 404 || data?.error_detail?.code === 'CONFLICT') await refreshMemos()
         setSaveError(res.status < 500 && typeof data?.error === 'string' ? data.error : '메모를 저장하지 못했습니다. 다시 시도해 주세요.')
         return
       }
-      if (editing) updateMemo(data)
-      else addMemo(data)
+      await refreshMemos(true)
       onClose()
     } catch {
       setSaveError('저장 결과를 확인하지 못했습니다. 입력을 유지한 채 다시 시도해 주세요.')
@@ -77,7 +86,7 @@ export default function MemoForm({ open, onClose, editing, defaultDate }: Props)
   return (
     <>
       <SlideUpSheet
-        open={open}
+        open
         onClose={() => { if (!saving && !confirmDelete) onClose() }}
         title={editing ? '메모 수정' : '새 메모'}
         rightAction={
@@ -156,10 +165,23 @@ export default function MemoForm({ open, onClose, editing, defaultDate }: Props)
               </div>
             </div>
 
-            {saveError && <p role="alert" className="text-sm text-[var(--color-expense)]">{saveError}</p>}
+            {missing ? (
+              <div role="alert" className="text-sm">
+                메모를 불러오지 못했습니다. 입력은 유지됩니다.
+                <button type="button" className="min-h-11 px-2 text-[var(--color-primary)]" onClick={() => void refreshMemos()}>다시 시도</button>
+              </div>
+            ) : conflict ? (
+              <div role="alert" className="text-sm">
+                <p>{conflict}</p>
+                {latest && <>
+                  <p>최신값을 불러오면 지금 입력한 내용이 바뀝니다.</p>
+                  <button type="button" className="min-h-11 font-semibold text-[var(--color-primary)]" onClick={reload}>최신값 불러오기</button>
+                </>}
+              </div>
+            ) : saveError && <p role="alert" className="text-sm text-[var(--color-expense)]">{saveError}</p>}
             <button
               type="submit"
-              disabled={saving || (!title.trim() && !content.trim())}
+              disabled={blocked || (!title.trim() && !content.trim())}
               className="w-full h-14 rounded-xl bg-[var(--color-primary)] text-white text-[16px] font-semibold disabled:opacity-50 mt-2"
             >
               {saving ? '저장 중…' : editing ? '수정 완료' : '저장'}
@@ -169,6 +191,7 @@ export default function MemoForm({ open, onClose, editing, defaultDate }: Props)
               <button
                 type="button"
                 onClick={openDelete}
+                disabled={blocked}
                 className="w-full h-12 rounded-xl border border-[var(--color-border)] text-[15px] font-medium text-[var(--color-expense)] flex items-center justify-center gap-1.5"
               >
                 <Trash2 size={16} />
