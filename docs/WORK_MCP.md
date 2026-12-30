@@ -153,14 +153,9 @@ selector는 date/type/amount/asset_id/category_id/content의 정확 일치다. �
 
 ledger_audit는 수정 전후, 삭제 원본, 잔액 조정 및 request_id를 보존한다. 거래는 활성 테이블에서 삭제하고 감사 이력에서 복구할 수 있다. 기존 앱 자산/분류 삭제도 연결 해제 전 자료를 보존한다.
 
-운영자는 DB 백업과 이력을 먼저 검토하고 환경변수를 **명시적으로** 지정해 복구한다. 다음 스크립트는 .env 파일을 읽지 않으며 기본 동작은 dry-run이다.
+[백업 범위와 복구 절차](RECOVERY.md)에서 단건 명령, 전체 복원, 대조 항목과 실패 시 되돌리는 방법을 확인한다. `npm run test:recovery`는 합성 장부와 격리된 임시 DB만 사용한다.
 
-```bash
-node --import tsx scripts/restore_ledger_transaction.ts --audit-id <검토한-삭제-이력-ID>
-node --import tsx scripts/restore_ledger_transaction.ts --audit-id <동일-ID> --apply --request-id <고유한-복구-요청-ID>
-```
-
-복구는 원래 거래 ID를 쓰고 현재 기준일 및 삭제 이후 잔액 재설정 이력을 확인한다. 자산/분류가 없어졌거나 현재 규칙과 충돌하면 실패한다. 자산·분류·잔액 일괄 원복 도구는 제공하지 않으며 이력과 백업을 별도 검토한다.
+단건 도구는 스키마 초기화 없이 최신 거래 삭제 이력을 조회한다. 기본은 미리보기이며, 실제 적용에는 `--apply`와 고유한 `--request-id`가 모두 필요하다. 원래 거래 ID와 생성 시각을 보존하고 현재 기준일 및 삭제 이후 잔액 재설정을 고려한다. 이미 삭제된 계좌·분류는 재생성하지 않는다. 재시도 시 받은 최초 영수증과 현재 장부 상태를 구분한다.
 
 ## 배포·스키마·MCP 재연결
 

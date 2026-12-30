@@ -67,10 +67,12 @@ node --import tsx scripts/transaction_review_check.ts
 npx tsc --noEmit
 npm test
 npm run test:mcp
+npm run test:recovery
 npm run build
 npm run test:mcp:http
 ```
 
+- [복구 예행연습](RECOVERY.md)은 Node.js 24의 SQLite 백업 API와 합성 장부를 사용한다. 운영 연결 없이 별도 임시 DB에서 전체 복원과 단건 복구를 검증한다.
 - HTTP 검사는 빌드 결과인 `.next/standalone/server.js`와 비어 있는 `127.0.0.1:38721` 포트가 필요하다. [HTTP 테스트](../scripts/http_mcp_check.ts)가 임시 DB와 로컬 인증 세션을 만든다. 실제 Google 로그인과 구분한다.
 - 모바일 QA는 별도로 확인한다. 합성 장부에서 320·360·390px 화면의 잘림, 금액·날짜 입력, 두 탭 충돌, 읽기 실패 후 입력 보존 및 재시도 결과를 기록한다. 브라우저가 없는 환경에서 자동 검사만 통과한 경우 모바일 QA는 미확인으로 남긴다.
 - **14차 인계 검증** · `c3d2457`의 독립 복제본에서 위 설치 및 검증 순서가 모두 통과했다. 레지스트리 연결이 지연돼 공개 패키지 캐시로 설치했다. 캐시가 완전할 때만 `npm ci --offline`을 사용할 수 있다. 이전 세션의 임시 파일, 브라우저 프로필, DB와 비밀값은 복제하지 않는다.
