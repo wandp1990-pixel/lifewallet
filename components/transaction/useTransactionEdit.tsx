@@ -16,7 +16,7 @@ interface CheckpointRefresh {
 }
 
 export function useTransactionEdit(initial: Transaction | undefined, fields: TransactionFields | null, date: string) {
-  const { assets, transactionsChanged, failedLoads, refreshAssets } = useStore()
+  const { assets, transactionsChanged, failedLoads, refreshAssets, refresh } = useStore()
   const [checkpoint, setCheckpoint] = useState<CheckpointRefresh | null>(null)
   if (checkpoint && checkpoint.initial !== initial) setCheckpoint(null)
   const current = checkpoint?.initial === initial ? checkpoint : null
@@ -58,9 +58,10 @@ export function useTransactionEdit(initial: Transaction | undefined, fields: Tra
     return true
   }
 
-  const notice = pending && (failedLoads.includes('assets')
-    ? <>잔액 기준일을 불러오지 못했습니다. <button type="button" className="underline" onClick={() => void refreshAssets()}>다시 시도</button></>
-    : '변경된 잔액 기준일을 불러오는 중입니다.')
+  const unavailable = failedLoads.includes('assets') || failedLoads.includes('categories')
+  const notice = unavailable
+    ? <>계좌 또는 분류를 불러오지 못했습니다. 입력은 유지됩니다. <button type="button" className="underline" onClick={() => void refresh()}>다시 시도</button></>
+    : pending && '변경된 잔액 기준일을 불러오는 중입니다.'
   return {
     previous, snapshot, creation, guard: snapshot?.guard ?? creation?.guard,
     refreshed: !!current && !pending, handleConflict, notice, choose, reset, previewRef,

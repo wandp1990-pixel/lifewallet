@@ -42,7 +42,7 @@ const TABS: { id: ViewType; label: string }[] = [
 ]
 
 export default function LedgerPage() {
-  const { categories, assets, memos, transactionsChanged } = useStore()
+  const { categories, assets, memos, transactionsChanged, failedLoads } = useStore()
   const ledgerRequest = useLedgerRequest()
 
   const { year, month, monthStartDay, setYear, setMonth, yearlyYear, setYearlyYear } = useLedgerMonth()
@@ -506,6 +506,8 @@ export default function LedgerPage() {
             </div>
           )}
         </div>
+      ) : failedLoads.includes('memos') ? (
+        <p className="p-4 text-sm">메모를 불러오지 못했습니다. 다시 조회해주세요.</p>
       ) : (
         <MemoTab
           memos={memos}

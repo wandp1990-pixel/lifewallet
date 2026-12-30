@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import useSWR from 'swr'
 import { useLedgerRequest } from '@/lib/use-ledger-request'
 import { fetcher } from '@/lib/fetcher'
@@ -75,6 +75,7 @@ const defaultForm = (): FormState => ({
 export default function RecurringPage() {
   const { assets, categories, recurringChanged } = useStore()
   const ledgerRequest = useLedgerRequest()
+  const session = useRef({})
   const { data: list = [], isLoading: loading, error: loadError, mutate: reload } = useSWR<RecurringTransaction[]>('/api/recurring', fetcher)
   const [sheetOpen, setSheetOpen] = useState(false)
   const [editing, setEditing] = useState<RecurringTransaction | null>(null)
@@ -86,6 +87,7 @@ export default function RecurringPage() {
   const [deleteTarget, setDeleteTarget] = useState<RecurringTransaction | null>(null)
 
   function openAdd() {
+    session.current = {}
     setEditing(null)
     setForm(defaultForm())
     setSaveError('')
@@ -94,6 +96,7 @@ export default function RecurringPage() {
   }
 
   function openEdit(r: RecurringTransaction) {
+    session.current = {}
     setEditing(r)
     setForm({
       type: r.type,
@@ -126,7 +129,7 @@ export default function RecurringPage() {
         method,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(original ? { ...body, revision: original.revision } : body),
-      })
+      }, session.current)
       const result = await res.json()
       if (!res.ok) {
         if (original && (res.status === 404 || result?.error_detail?.code === 'CONFLICT')) {

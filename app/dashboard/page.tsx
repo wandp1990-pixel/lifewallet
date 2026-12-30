@@ -105,6 +105,8 @@ export default function DashboardPage() {
   )
 
   const goalsUnavailable = failedLoads.includes('savingsGoals')
+  const assetsAvailable = !failedLoads.includes('assets')
+  const categoriesAvailable = !failedLoads.includes('categories')
   const upcomingSavings = [...savingsGoals]
     .sort((a, b) => (a.target_date || '9999-12-31').localeCompare(b.target_date || '9999-12-31'))
     .slice(0, 3)
@@ -158,13 +160,17 @@ export default function DashboardPage() {
 
       {/* KPI 카드 4개 */}
       <div className="grid grid-cols-2 gap-3">
-        <KpiCard
+        {assetsAvailable ? <KpiCard
           label="현재 관리 잔액"
           amount={managedBalance}
           badge={`관리 부채 ${formatAmount(totalDebt)}원`}
           icon={<Wallet size={18} />}
           amountColor={managedBalance < 0 ? 'text-[var(--color-expense)]' : undefined}
-        />
+        /> : (
+          <p className="rounded-2xl border border-[var(--color-border)] p-4 text-sm text-[var(--color-text-sub)]">
+            현재 관리 잔액을 불러오지 못했습니다.
+          </p>
+        )}
         <KpiCard
           label={`${month}월 수입`}
           amount={income}
@@ -200,19 +206,19 @@ export default function DashboardPage() {
       <TrendChart data={trendData} />
 
       {/* 카테고리 지출 */}
-      <CategoryChart transactions={currentTxs} categories={categories} yearMonth={yearMonthLabel} />
+      {categoriesAvailable && <CategoryChart transactions={currentTxs} categories={categories} yearMonth={yearMonthLabel} />}
 
       {/* 예산 진행 */}
       {budgetReady && <BudgetProgress summary={summary} year={year} month={month} monthStartDay={monthStartDay} />}
 
       {/* 최근 내역 */}
-      <RecentList transactions={currentTxs} categories={categories} assets={assets} />
+      {assetsAvailable && categoriesAvailable && <RecentList transactions={currentTxs} categories={categories} assets={assets} />}
 
       {/* 자산 현황 */}
-      <AssetSummary assets={assets} />
+      {assetsAvailable && <AssetSummary assets={assets} />}
 
       {/* 채워야 할 계좌 */}
-      {underTargetAssets.length > 0 && (
+      {assetsAvailable && underTargetAssets.length > 0 && (
         <div className="bg-[var(--color-surface)] border border-[var(--color-border)] rounded-2xl p-4">
           <div className="flex items-center justify-between mb-3">
             <p className="text-sm font-semibold text-[var(--color-text)]">채워야 할 계좌</p>

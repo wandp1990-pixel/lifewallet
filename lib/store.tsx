@@ -1,50 +1,33 @@
 'use client'
 
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react'
 import { useSWRConfig } from 'swr'
 import { affectedLedgerQuery, isDeletedAsset, type AssetFailure, type LedgerChange } from './ledger-cache'
-import { createStoreLoader, type BudgetData, type StoreKey, type StoreState } from './store-load'
-import type { Category, Asset, WishlistItem, Memo } from './types'
+import { createStoreLoader, isSyncKey, syncPlans, type BudgetData, type StoreState, type SyncKey } from './store-load'
+import type { WishlistItem } from './types'
 
 interface StoreActions {
   refreshAssets: () => Promise<void>
   transactionsChanged: (options?: { recurring?: boolean }) => void
   recurringChanged: () => void
 
-  addAsset: (a: Asset) => void
-  updateAsset: (a: Asset) => void
+  assetsChanged: () => Promise<void>
   deleteAsset: (id: string) => void
   recoverAsset: (id: string, status: number, error?: AssetFailure) => void
-  reorderAssets: (assets: Asset[]) => void
-
-  addCategory: (c: Category) => void
-  updateCategory: (c: Category) => void
-  deleteCategory: (id: string) => void
-  applyCategorySettings: (categories: Category[], deletedIds: string[]) => void
-
+  categoriesChanged: (removed: boolean) => Promise<void>
   refreshBudgets: (notifyTabs?: boolean) => Promise<BudgetData | null>
 
   refreshSavingsGoals: (notifyTabs?: boolean) => Promise<void>
 
   refreshWishlist: (options?: { notify?: boolean; purchase?: boolean }) => Promise<WishlistItem[] | null>
 
-  addMemo: (m: Memo) => void
-  updateMemo: (m: Memo) => void
-  deleteMemo: (id: string) => void
-
+  refreshMemos: (notify?: boolean) => Promise<void>
   refresh: () => Promise<void>
 }
 
 const StoreContext = createContext<(StoreState & StoreActions) | null>(null)
-const BUDGET_SYNC_KEY = 'lw_budget_changed'
-const SAVINGS_SYNC_KEY = 'lw_savings_changed'
-const ASSET_SYNC_KEY = 'lw_assets_changed'
-const WISHLIST_SYNC_KEY = 'lw_wishlist_changed'
-const PURCHASE_SYNC_KEY = 'lw_purchase_changed'
-const TRANSACTION_SYNC_KEY = 'lw_transactions_changed'
-
 // Only a change signal crosses tabs. Amounts and category names stay out of storage.
-function notifyTabs(key: string) {
+function notifyTabs(key: SyncKey) {
   try { localStorage.setItem(key, crypto.randomUUID()) } catch { /* storage may be disabled */ }
 }
 
@@ -53,7 +36,7 @@ function notifyTabs(key: string) {
 async function fetchJson(url: string, retries = 2): Promise<unknown[]> {
   for (let attempt = 0; ; attempt++) {
     try {
-      const res = await fetch(url)
+      const res = await fetch(url, { cache: 'no-store' })
       if (res.status === 401 || res.status === 403) window.location.assign('/login')
       if (!res.ok) throw new Error(`fetch error: ${url} (${res.status})`)
       const rows = await res.json()
@@ -88,19 +71,26 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     return loader.dispose
   }, [loader, refresh])
 
+  const invalidate = useCallback((key: SyncKey | null, deletedAssetId?: string) => {
+    const impact: LedgerChange | null = key ? syncPlans[key].impact : { transactions: true, recurring: true }
+    if (!impact) return
+    // Clear stale ranges even if there is no mounted view. A confirmed deletion
+    // must clear the old history without requesting it again.
+    if (deletedAssetId)
+      void mutate(['asset-history', deletedAssetId], undefined, { revalidate: false })
+    const change = deletedAssetId ? { ...impact, deletedAssetId } : impact
+    void mutate(query => affectedLedgerQuery(query, change), undefined, { revalidate: true })
+  }, [mutate])
+
   useEffect(() => {
     function sync(event: Event) {
       if (event instanceof PageTransitionEvent && !event.persisted) return
       const key = event instanceof StorageEvent ? event.key : null
-      if (key && ![BUDGET_SYNC_KEY, SAVINGS_SYNC_KEY, ASSET_SYNC_KEY, WISHLIST_SYNC_KEY, PURCHASE_SYNC_KEY, TRANSACTION_SYNC_KEY].includes(key)) return
-      if (!key || key === BUDGET_SYNC_KEY) void loader.refreshBudgets()
-      if (!key || key === SAVINGS_SYNC_KEY || key === ASSET_SYNC_KEY) void loader.refreshSavingsGoals()
-      if (!key || key === WISHLIST_SYNC_KEY || key === PURCHASE_SYNC_KEY)
-        void loader.refreshWishlist(key === PURCHASE_SYNC_KEY)
-      if (key === TRANSACTION_SYNC_KEY) void loader.refreshAssets()
-      const transactions = !key || key === ASSET_SYNC_KEY || key === TRANSACTION_SYNC_KEY || key === PURCHASE_SYNC_KEY
-      const impact = { transactions, recurring: transactions && key !== PURCHASE_SYNC_KEY }
-      void mutate(query => affectedLedgerQuery(query, impact), undefined, { revalidate: true })
+      if (key !== null && !isSyncKey(key)) return
+      // A reconnect or restoration from the back/forward cache may have missed
+      // any write, including changes to data that last loaded successfully.
+      invalidate(key)
+      void loader.sync(key)
     }
     window.addEventListener('storage', sync)
     window.addEventListener('online', sync)
@@ -110,85 +100,57 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       window.removeEventListener('online', sync)
       window.removeEventListener('pageshow', sync)
     }
-  }, [loader, mutate])
+  }, [loader, invalidate])
 
-  function invalidate(impact: LedgerChange) {
-    // Clearing a cached result also cancels deduplication of a pre-save read.
-    // Only mounted queries refetch now. Others load on their next visit.
-    // The deleted account cannot be refetched. The other side of a transfer can.
-    if (impact.deletedAssetId)
-      void mutate(['asset-history', impact.deletedAssetId], undefined, { revalidate: false })
-    void mutate(key => affectedLedgerQuery(key, impact), undefined, { revalidate: true })
+  function changed(key: SyncKey, notify = true) {
+    if (notify) notifyTabs(key)
+    invalidate(key)
+    return loader.sync(key)
   }
 
-  function change(keys: StoreKey[], update: (s: StoreState) => StoreState, impact: LedgerChange = {}) {
-    setState(update)
-    loader.changed(keys)
-    if (keys.includes('categories')) notifyTabs(BUDGET_SYNC_KEY)
-    if (keys.includes('assets')) notifyTabs(ASSET_SYNC_KEY)
-    if (keys.some(key => key !== 'memos')) invalidate(impact)
+  function removeAsset(id: string, notify: boolean) {
+    // Only a server-confirmed deletion can detach local references.
+    setState(s => ({
+      ...s,
+      assets: s.assets.filter(x => x.id !== id),
+      categories: s.categories.map(c => c.default_asset_id === id ? { ...c, default_asset_id: '' } : c),
+      savingsGoals: s.savingsGoals.map(g => g.asset_id === id ? { ...g, asset_id: '' } : g),
+    }))
+    if (notify) notifyTabs('lw_asset_deleted')
+    invalidate('lw_asset_deleted', id)
+    void loader.sync('lw_asset_deleted')
   }
 
   const actions: StoreActions = {
     refreshAssets,
     transactionsChanged: options => {
-      notifyTabs(TRANSACTION_SYNC_KEY)
-      void refreshAssets()
-      invalidate({ transactions: true, recurring: options?.recurring })
+      void changed(options?.recurring ? 'lw_recurring_entry_changed' : 'lw_transactions_changed')
     },
-    recurringChanged: () => invalidate({ recurring: true }),
+    recurringChanged: () => { void changed('lw_recurring_changed') },
 
-    addAsset: (a) => change(['assets'], s => ({ ...s, assets: [...s.assets, a] })),
-    updateAsset: (a) => change(['assets'], s => ({ ...s, assets: s.assets.map(x => x.id === a.id ? a : x) }), { transactions: true }),
+    // An edit response may predate a different tab's committed debit or edit.
+    // Never replace current balances or categories with the write receipt.
+    assetsChanged: () => changed('lw_assets_changed'),
+    deleteAsset: id => removeAsset(id, true),
     recoverAsset: (id, status, error) => {
-      // A confirmed remote deletion also invalidates recurring entries and
-      // clears references. An unrelated 404 must never detach a local asset.
-      if (isDeletedAsset(id, status, error)) {
-        actions.deleteAsset(id)
-      } else if (status === 400 && error?.code === 'CONFLICT') {
-        actions.transactionsChanged()
-      }
+      if (isDeletedAsset(id, status, error)) removeAsset(id, false)
+      else if (status === 400 && error?.code === 'CONFLICT') void changed('lw_assets_changed', false)
     },
-    deleteAsset: (id) => change(['assets', 'categories', 'savingsGoals'], s => ({
-      ...s,
-      assets: s.assets.filter(x => x.id !== id),
-      categories: s.categories.map(c => c.default_asset_id === id ? { ...c, default_asset_id: '' } : c),
-      savingsGoals: s.savingsGoals.map(g => g.asset_id === id ? { ...g, asset_id: '' } : g),
-    }), { transactions: true, recurring: true, deletedAssetId: id }),
-    reorderAssets: (assets) => change(['assets'], s => ({ ...s, assets })),
-
-    addCategory: (c) => change(['categories'], s => ({ ...s, categories: [...s.categories, c] })),
-    updateCategory: (c) => change(['categories'], s => ({ ...s, categories: s.categories.map(x => x.id === c.id ? c : x) })),
-    deleteCategory: (id) => change(['categories'], s => ({ ...s, categories: s.categories.filter(x => x.id !== id) })),
-    applyCategorySettings: (categories, deletedIds) => change(
-      ['categories'], s => ({ ...s, categories }),
-      { transactions: !!deletedIds.length, recurring: !!deletedIds.length },
-    ),
+    categoriesChanged: removed => changed(removed ? 'lw_category_deleted' : 'lw_budget_changed'),
 
     refreshBudgets: (notify = false) => {
-      if (notify) notifyTabs(BUDGET_SYNC_KEY)
-      invalidate({})
+      if (notify) notifyTabs('lw_budget_changed')
+      invalidate('lw_budget_changed')
       return loader.refreshBudgets()
     },
-
-    // A write response may arrive after another tab edits the goal or deletes its asset.
-    // Read both collections together instead of applying an old response to local state.
-    refreshSavingsGoals: (notify = false) => {
-      if (notify) notifyTabs(SAVINGS_SYNC_KEY)
-      invalidate({})
-      return loader.refreshSavingsGoals()
-    },
-
+    refreshSavingsGoals: (notify = false) => changed('lw_savings_changed', notify),
     refreshWishlist: ({ notify, purchase } = {}) => {
-      if (notify) notifyTabs(purchase ? PURCHASE_SYNC_KEY : WISHLIST_SYNC_KEY)
-      invalidate({ transactions: purchase })
+      const key = purchase ? 'lw_purchase_changed' : 'lw_wishlist_changed'
+      if (notify) notifyTabs(key)
+      invalidate(key)
       return loader.refreshWishlist(purchase)
     },
-
-    addMemo: (m) => change(['memos'], s => ({ ...s, memos: [m, ...s.memos.filter(x => x.id !== m.id)] })),
-    updateMemo: (m) => change(['memos'], s => ({ ...s, memos: s.memos.map(x => x.id === m.id ? m : x) })),
-    deleteMemo: (id) => change(['memos'], s => ({ ...s, memos: s.memos.filter(x => x.id !== id) })),
-
+    refreshMemos: (notify = false) => changed('lw_memos_changed', notify),
     refresh,
   }
 

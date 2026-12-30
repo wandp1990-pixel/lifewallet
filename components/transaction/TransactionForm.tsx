@@ -99,6 +99,7 @@ function purchaseWarning(original: WishlistItem, latest: WishlistItem | undefine
 
 export default function TransactionForm({ mode, initial, transactionId, wishlistItem: purchase }: Props) {
   const ledgerRequest = useLedgerRequest()
+  const session = useRef({})
   const router = useRouter()
   const { categories, assets, transactionsChanged, refreshWishlist, wishlist, failedLoads } = useStore()
   const [purchaseResult, setPurchaseResult] = useState('')
@@ -169,7 +170,7 @@ export default function TransactionForm({ mode, initial, transactionId, wishlist
   const savingDisabled = saving || !!purchaseNotice || !!draft.notice || (!!draft.creation && !fieldError && !draft.guard)
 
   async function submit(continueAfter: boolean) {
-    if (busy || purchaseNotice) return
+    if (busy || purchaseNotice || draft.notice) return
     if (!fields) {
       setError(amount === null ? '금액은 1원 이상 100조 원 이하의 정수로 입력해주세요.' : '수수료와 이자는 0 이상 100조 원 이하의 정수로 입력해주세요.')
       return
@@ -206,7 +207,7 @@ export default function TransactionForm({ mode, initial, transactionId, wishlist
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload),
-          })
+          }, session.current)
 
       if (!res.ok) {
         const data = await res.json()
@@ -234,6 +235,7 @@ export default function TransactionForm({ mode, initial, transactionId, wishlist
       }
       transactionsChanged({ recurring: payload.month_start_day !== undefined || res.headers.get('X-Recurring-Moved') === '1' })
       if (continueAfter) {
+        session.current = {}
         draft.reset()
         setForm(f => ({ ...f, amount: '', content: '', note: '', fee: '' }))
       } else {
