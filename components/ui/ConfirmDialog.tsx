@@ -2,13 +2,15 @@
 
 import { useId, useLayoutEffect, useRef, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { Trash2 } from 'lucide-react'
+import { Trash2, type LucideIcon } from 'lucide-react'
 
 interface ConfirmDialogProps {
   open: boolean
+  icon?: LucideIcon
   title: string
   description?: ReactNode
   confirmLabel?: string
+  loadingLabel?: string
   cancelLabel?: string
   loading?: boolean
   confirmDisabled?: boolean
@@ -18,9 +20,11 @@ interface ConfirmDialogProps {
 
 export default function ConfirmDialog({
   open,
+  icon: Icon = Trash2,
   title,
   description,
   confirmLabel = '확인',
+  loadingLabel = '삭제 중...',
   cancelLabel = '취소',
   loading = false,
   confirmDisabled = false,
@@ -89,7 +93,7 @@ export default function ConfirmDialog({
       <div className="flex max-h-[calc(100dvh-2rem)] flex-col p-5">
         <div className="flex shrink-0 items-center gap-3">
           <div className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-[var(--color-expense-subtle)]">
-            <Trash2 aria-hidden size={19} className="text-[var(--color-expense)]" />
+            <Icon aria-hidden size={19} className="text-[var(--color-expense)]" />
           </div>
           <h2 id={titleId} className="text-[16px] font-semibold leading-6 text-[var(--color-text)]">
             {title}
@@ -117,7 +121,7 @@ export default function ConfirmDialog({
             onClick={onConfirm}
             disabled={loading || confirmDisabled}
           >
-            {loading ? '삭제 중...' : confirmLabel}
+            {loading ? loadingLabel : confirmLabel}
           </button>
         </div>
       </div>

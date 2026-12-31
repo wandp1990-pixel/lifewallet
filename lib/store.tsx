@@ -3,6 +3,7 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react'
 import { useSWRConfig } from 'swr'
 import { affectedLedgerQuery, isDeletedAsset, type AssetFailure, type LedgerChange } from './ledger-cache'
+import { ledgerSession } from './ledger-session'
 import { createStoreLoader, isSyncKey, syncPlans, type BudgetData, type StoreState, type SyncKey } from './store-load'
 import type { WishlistItem } from './types'
 
@@ -36,8 +37,7 @@ function notifyTabs(key: SyncKey) {
 async function fetchJson(url: string, retries = 2): Promise<unknown[]> {
   for (let attempt = 0; ; attempt++) {
     try {
-      const res = await fetch(url, { cache: 'no-store' })
-      if (res.status === 401 || res.status === 403) window.location.assign('/login')
+      const res = await ledgerSession.fetch(url, { cache: 'no-store' })
       if (!res.ok) throw new Error(`fetch error: ${url} (${res.status})`)
       const rows = await res.json()
       if (!Array.isArray(rows)) throw new Error('invalid list response')

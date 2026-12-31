@@ -2,6 +2,9 @@
 
 body:has(dialog:modal) { overflow: hidden; }
 
+/* 로그인 상태를 확인하는 동안 대화상자(visibility)와 차트 툴팁(opacity)까지 함께 가린다. */
+[data-ledger-concealed] body { visibility: hidden; opacity: 0; }
+
 @theme inline {
   --font-sans: 'Pretendard', -apple-system, BlinkMacSystemFont, sans-serif;
 

@@ -5,8 +5,9 @@ import { mcp } from '@better-auth/mcp'
 import { cimd } from '@better-auth/cimd'
 import { fetchClientMetadataResource } from '@better-auth/cimd/node'
 import { LibsqlDialect } from '@libsql/kysely-libsql'
-import { isWorkOwner, workAuthConfig, workScopes } from './work-auth-config'
+import { isWorkOwner, loginHours, workAuthConfig, workScopes } from './work-auth-config'
 import { workAuthSchema } from './work-auth-schema'
+import { logAuthEvent } from './auth-log'
 import db from './db'
 
 export function createWorkAuth() {
@@ -20,12 +21,15 @@ export function createWorkAuth() {
     trustedOrigins: [config.origin],
     database: { dialect: new LibsqlDialect({ url: process.env.TURSO_DATABASE_URL!, authToken: process.env.TURSO_AUTH_TOKEN }), type: 'sqlite' },
     user: { modelName: 'work_auth_user' },
-    session: { modelName: 'work_auth_session', expiresIn: 60 * 60, cookieCache: { enabled: false } },
+    session: { modelName: 'work_auth_session', expiresIn: loginHours * 60 * 60, cookieCache: { enabled: false } },
     account: { modelName: 'work_auth_account', accountLinking: { enabled: false }, encryptOAuthTokens: true },
     verification: { modelName: 'work_auth_verification' },
     advanced: { cookiePrefix: 'lifewallet-work' },
     rateLimit: { enabled: true, storage: 'database', modelName: 'work_auth_rate_limit', window: 60, max: 60 },
     disabledPaths: ['/token'],
+    logger: { log: logAuthEvent },
+    // Hand unexpected errors to workAuthResponse instead of printing them.
+    onAPIError: { throw: true },
     emailAndPassword: { enabled: false },
     socialProviders: {
       google: {
@@ -87,4 +91,16 @@ export async function getWorkAuth() {
   initialized ??= db.executeMultiple(workAuthSchema).catch(error => { initialized = undefined; throw error })
   await initialized
   return instance
+}
+
+export async function workAuthResponse(request: Request, missing: string) {
+  let error = missing
+  try {
+    const auth = await getWorkAuth()
+    if (auth) return await auth.handler(request)
+  } catch (cause) {
+    logAuthEvent('error', 'Auth request failed', cause)
+    error = '로그인 서버에 연결하지 못했습니다. 잠시 후 다시 시도해주세요'
+  }
+  return Response.json({ error }, { status: 503, headers: { 'Cache-Control': 'no-store' } })
 }

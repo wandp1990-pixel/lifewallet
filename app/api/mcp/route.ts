@@ -4,6 +4,7 @@ import { callWorkTool, workTools, isWriteTool } from '@/lib/work-tools'
 import { errorResult } from '@/lib/ledger-errors'
 import { hasForeignOrigin } from '@/lib/ledger-api'
 import { workAuthConfig, isWorkOwner } from '@/lib/work-auth-config'
+import { logAuthEvent } from '@/lib/auth-log'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -18,15 +19,20 @@ async function authorize(req: NextRequest, handler: (scopes?: string[]) => Promi
   }
   const config = workAuthConfig()
   if (!config) return NextResponse.json({ error: secret && secret.length >= 32 ? 'Unauthorized' : 'MCP 인증 설정이 필요합니다' }, { status: secret && secret.length >= 32 ? 401 : 503, headers })
-  const [{ getWorkAuth }, { requireMcpAuth }] = await Promise.all([import('@/lib/work-auth'), import('@better-auth/mcp')])
-  const auth = await getWorkAuth()
-  if (!auth) return NextResponse.json({ error: 'OAuth unavailable' }, { status: 503, headers })
-  const response = await requireMcpAuth(auth, async (_request, claims) => {
-    if (!isWorkOwner(claims.email, claims.email_verified) || !claims.sub) return NextResponse.json({ error: 'Forbidden' }, { status: 403, headers })
-    return handler(typeof claims.scope === 'string' ? claims.scope.split(' ') : [])
-  }, { resource: config.resource, requiredScopes: ['ledger:read'], challengeScopes: ['ledger:read', 'ledger:write', 'offline_access'] })(req)
-  response.headers.set('Cache-Control', 'no-store')
-  return response
+  try {
+    const [{ getWorkAuth }, { requireMcpAuth }] = await Promise.all([import('@/lib/work-auth'), import('@better-auth/mcp')])
+    const auth = await getWorkAuth()
+    if (!auth) throw new Error('OAuth is not configured')
+    const response = await requireMcpAuth(auth, async (_request, claims) => {
+      if (!isWorkOwner(claims.email, claims.email_verified) || !claims.sub) return NextResponse.json({ error: 'Forbidden' }, { status: 403, headers })
+      return handler(typeof claims.scope === 'string' ? claims.scope.split(' ') : [])
+    }, { resource: config.resource, requiredScopes: ['ledger:read'], challengeScopes: ['ledger:read', 'ledger:write', 'offline_access'] })(req)
+    response.headers.set('Cache-Control', 'no-store')
+    return response
+  } catch (error) {
+    logAuthEvent('error', 'MCP authorization failed', error)
+    return NextResponse.json({ error: 'OAuth unavailable' }, { status: 503, headers })
+  }
 }
 export async function POST(req: NextRequest) {
   return authorize(req, scopes => handleRpc(req, scopes))

@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { verifyOAuthQueryParams } from '@better-auth/oauth-provider'
 import { getWorkAuth } from '@/lib/work-auth'
 import { isWorkOwner, workScopes } from '@/lib/work-auth-config'
+import { logAuthEvent } from '@/lib/auth-log'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -20,7 +21,18 @@ function page(content: string, script = '', status = 200) {
   })
 }
 
-export async function GET(request: Request, context: { params: Promise<{ step: string }> }) {
+type Context = { params: Promise<{ step: string }> }
+
+export async function GET(request: Request, context: Context) {
+  try {
+    return await connectPage(request, context)
+  } catch (error) {
+    logAuthEvent('error', 'Connect page failed', error)
+    return page('<h1>연결을 확인하지 못했습니다</h1><p>잠시 후 ChatGPT에서 LifeWallet 연결을 다시 시작해주세요.</p>', '', 503)
+  }
+}
+
+async function connectPage(request: Request, context: Context) {
   const { step } = await context.params
   if (!['login', 'consent', 'complete'].includes(step)) return page('<h1>페이지를 찾을 수 없습니다</h1>', '', 404)
   const auth = await getWorkAuth()

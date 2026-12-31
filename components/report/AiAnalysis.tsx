@@ -7,6 +7,7 @@ import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { Check, ClipboardCopy, Loader2, Pencil, RefreshCw, Sparkles, Trash2 } from 'lucide-react'
 import { fetcher } from '@/lib/fetcher'
+import { ledgerSession } from '@/lib/ledger-session'
 import type { MonthlyReport } from '@/lib/report'
 import type { AiReport } from '@/lib/types'
 
@@ -95,7 +96,7 @@ function MonthlyAnalysis({ report, year, month, monthStartDay }: Props) {
     setStreamed('')
     setActionError('')
     try {
-      const res = await fetch('/api/report/ai/generate', {
+      const res = await ledgerSession.fetch('/api/report/ai/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/x-ndjson' },
         body: JSON.stringify({ year, month, monthStartDay }),
@@ -141,7 +142,7 @@ function MonthlyAnalysis({ report, year, month, monthStartDay }: Props) {
     setActionError('')
     setSaving(true)
     try {
-      const res = await fetch('/api/report/ai', {
+      const res = await ledgerSession.fetch('/api/report/ai', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ year, month, content: draft }),
@@ -162,7 +163,7 @@ function MonthlyAnalysis({ report, year, month, monthStartDay }: Props) {
     setDeleting(true)
     setActionError('')
     try {
-      const res = await fetch(url, { method: 'DELETE' })
+      const res = await ledgerSession.fetch(url, { method: 'DELETE' })
       if (!res.ok || !(await res.json()).ok) throw new Error()
       await mutate(null, { revalidate: false })
     } catch {
