@@ -6,6 +6,7 @@ import useSWR from 'swr'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { Check, ClipboardCopy, Loader2, Pencil, RefreshCw, Sparkles, Trash2 } from 'lucide-react'
+import ConfirmDialog from '@/components/ui/ConfirmDialog'
 import { fetcher } from '@/lib/fetcher'
 import { ledgerSession } from '@/lib/ledger-session'
 import type { MonthlyReport } from '@/lib/report'
@@ -85,6 +86,7 @@ function MonthlyAnalysis({ report, year, month, monthStartDay }: Props) {
   const [generating, setGenerating] = useState(false)
   const [streamed, setStreamed] = useState('')
   const [actionError, setActionError] = useState('')
+  const [confirming, setConfirming] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const abortRef = useRef<AbortController | null>(null)
   useEffect(() => () => abortRef.current?.abort(), [])
@@ -160,7 +162,7 @@ function MonthlyAnalysis({ report, year, month, monthStartDay }: Props) {
   }
 
   async function remove() {
-    if (deleting || !confirm('이 달의 AI 재무 분석을 삭제할까요?')) return
+    if (deleting) return
     setDeleting(true)
     setActionError('')
     try {
@@ -171,6 +173,7 @@ function MonthlyAnalysis({ report, year, month, monthStartDay }: Props) {
       setActionError('삭제 결과를 확인하지 못했습니다. 다시 시도해 주세요.')
     } finally {
       setDeleting(false)
+      setConfirming(false)
     }
   }
 
@@ -201,7 +204,7 @@ function MonthlyAnalysis({ report, year, month, monthStartDay }: Props) {
             </button>
             <button
               type="button"
-              onClick={remove}
+              onClick={() => setConfirming(true)}
               disabled={deleting}
               className="inline-flex h-11 items-center gap-1 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 text-[13px] font-semibold text-[var(--color-expense)] hover:bg-[var(--color-surface-sub)]"
             >
@@ -305,6 +308,14 @@ function MonthlyAnalysis({ report, year, month, monthStartDay }: Props) {
           </div>
         )}
       </div>
+      <ConfirmDialog
+        open={confirming}
+        title="이 달의 AI 재무 분석을 삭제할까요?"
+        confirmLabel="삭제"
+        loading={deleting}
+        onConfirm={remove}
+        onClose={() => setConfirming(false)}
+      />
     </section>
   )
 }

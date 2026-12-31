@@ -24,7 +24,8 @@ export function createWorkAuth() {
     session: { modelName: 'work_auth_session', expiresIn: loginHours * 60 * 60, cookieCache: { enabled: false } },
     account: { modelName: 'work_auth_account', accountLinking: { enabled: false }, encryptOAuthTokens: true },
     verification: { modelName: 'work_auth_verification' },
-    advanced: { cookiePrefix: 'lifewallet-work' },
+    // One query reads a login and its user. The library prints the raw error of a second one.
+    advanced: { cookiePrefix: 'lifewallet-work', database: { joins: true } },
     rateLimit: { enabled: true, storage: 'database', modelName: 'work_auth_rate_limit', window: 60, max: 60 },
     disabledPaths: ['/token'],
     logger: { log: logAuthEvent },
@@ -83,14 +84,20 @@ export function createWorkAuth() {
   })
 }
 
-let instance: ReturnType<typeof createWorkAuth> | undefined
-let initialized: Promise<void> | undefined
+async function openWorkAuth() {
+  await db.executeMultiple(workAuthSchema)
+  const auth = createWorkAuth()
+  await auth.$context
+  return auth
+}
+
+// The library reads the database while it starts, and an instance that failed then never
+// recovers. Keep only one that started, so that the next request tries again.
+let opened: ReturnType<typeof openWorkAuth> | undefined
 export async function getWorkAuth() {
   if (!workAuthConfig()) return null
-  instance ??= createWorkAuth()
-  initialized ??= db.executeMultiple(workAuthSchema).catch(error => { initialized = undefined; throw error })
-  await initialized
-  return instance
+  opened ??= openWorkAuth().catch(error => { opened = undefined; throw error })
+  return opened
 }
 
 export async function workAuthResponse(request: Request, missing: string) {

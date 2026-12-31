@@ -76,6 +76,7 @@ async function checkRefusal() {
     await own
     assertClosed(tab, `${status} closes the ledger`)
     assert.equal(notified, 1)
+    assert.ok(browser.storage.has(MARK), 'Other tabs learn that the login is over')
     const sent = tab.requests.length
     await assert.rejects(tab.session.fetch('/a'))
     assert.equal(tab.requests.length, sent, 'A closed ledger asks for nothing')
@@ -186,6 +187,31 @@ async function checkTimeLimit() {
     assertClosed(tab, 'A server error at the limit does not prove the login')
   }
   {
+    // No answer is not a logout. A tab that signed in later still knows its own limit.
+    const { browser, tab } = await open()
+    await advance(HOUR / 2)
+    const later = openTab(browser)
+    await later.session.fetch('/a')
+    browser.answer = async () => { throw new Error('offline') }
+    await advance(HOUR / 2)
+    assertClosed(tab, 'Without an answer at the limit the ledger closes')
+    assertOpen(later, 'The other tab keeps its own limit')
+    assert.equal(browser.storage.size, 0)
+  }
+  {
+    // The device sleeps while an answer waits, so the limit counts from the request.
+    const browser = openBrowser(), tab = openTab(browser)
+    let release = (_: Response) => {}
+    browser.answer = () => new Promise(resolve => { release = resolve })
+    const asked = tab.session.fetch('/a')
+    mock.timers.setTime(Date.now() + HOUR / 2 * 1000)
+    release(signedIn())
+    await asked
+    browser.answer = async () => refused()
+    await advance(HOUR / 2)
+    assertClosed(tab, 'A late answer does not put off the limit')
+  }
+  {
     // Asleep: the clock moves on but no timer runs.
     const { browser, tab } = await open()
     browser.answer = async () => { throw new Error('offline') }
@@ -241,14 +267,15 @@ async function checkBack() {
   assert.equal(tab.visited.length, 2)
 }
 
-// A request outside ledgerSession would miss the end of the login.
-async function checkEveryRequest() {
+// A request outside ledgerSession would miss the end of the login, and a dialog of the
+// browser stops the time limit while the ledger stays visible behind it.
+async function checkSources() {
   const outside: string[] = []
   for (const folder of ['app', 'components', 'lib']) {
     for (const entry of await readdir(folder, { recursive: true, withFileTypes: true })) {
       if (!/\.tsx?$/.test(entry.name) || entry.name === 'route.ts') continue
       const file = join(entry.parentPath, entry.name)
-      if (/(?<![.\w])fetch\(/.test(await readFile(file, 'utf8'))) outside.push(file)
+      if (/(?<![.\w])(window\.)?(fetch|confirm|alert|prompt)\(/.test(await readFile(file, 'utf8'))) outside.push(file)
     }
   }
   assert.deepEqual(outside, [])
@@ -263,7 +290,7 @@ async function main() {
   await checkOtherTabs()
   await checkTimeLimit()
   await checkBack()
-  await checkEveryRequest()
+  await checkSources()
   process.exitCode = 0
   console.log('Ledger session checks passed')
 }

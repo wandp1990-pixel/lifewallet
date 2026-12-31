@@ -39,7 +39,7 @@ async function main() {
           instructions = systemInstruction
           prompt = input
           calls++
-          return { stream: (async function* () {
+          return { response: Promise.resolve(), stream: (async function* () {
             yield { text: () => text }
             if (calls === 1) throw new Error('503')
           })() }
@@ -123,7 +123,11 @@ async function main() {
     assert.deepEqual(sent, JSON.parse(JSON.stringify(shareableReport(full))))
     assert.doesNotMatch(prompt, /비밀|hidden/)
     for (const name of ['공개계좌', '공개대출', '공개분류', '공개목표']) assert.ok(prompt.includes(name), name)
-    assert.deepEqual(sent.summary, full.summary)
+    for (const part of ['period', 'summary', 'essentialityBreakdown']) assert.deepEqual(sent[part], full[part])
+    const withNewFields = (value: unknown): unknown => Array.isArray(value) ? value.map(withNewFields)
+      : value && typeof value === 'object'
+        ? { ...Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, withNewFields(inner)])), added: '비밀' } : value
+    assert.deepEqual(shareableReport(withNewFields(full) as typeof full), shareableReport(full), 'A new field stays in the app')
     assert.deepEqual(sent.anomalies.largeExpenses.map((item: { amount: number; previousMonthLabel: boolean }) => [item.amount, item.previousMonthLabel]),
       [[300000, true], [200000, true], [150000, false], [100000, false], [11000, false]])
     assert.doesNotMatch(instructions, /\b(title|mainItems|items|events|strengths|warnings)\b/, 'The prompt names no field that is not sent')
@@ -133,6 +137,19 @@ async function main() {
     }).anomalies.largeExpenses.map(item => item.previousMonthLabel)
     assert.deepEqual(labels(1, ['12월 관리비', '08월 카드값', '지난 달 월세', '이전달 월세']), [true, true, true, true])
     assert.deepEqual(labels(1, ['1월 장보기', '2월 여행 예약', '21월', '12개월 할부', '월세']), [false, false, false, false, false])
+
+    // Next prints a promise that fails unnoticed. The SDK puts the broken answer in its error.
+    Object.defineProperty(GoogleGenerativeAI.prototype, 'getGenerativeModel', { value: original, configurable: true, writable: true })
+    const unnoticed: unknown[] = []
+    const notice = (reason: unknown) => { unnoticed.push(reason) }
+    process.on('unhandledRejection', notice)
+    globalThis.fetch = async () => new Response('data: {"candidates":[{"content":{"parts":[{"text":"비밀 분석"}]}}]}\r\n\r\ndata: {"비밀 금액\r\n\r\n')
+    const broken = await run({ year: 2025, month: 5, monthStartDay: 1 })
+    await new Promise(resolve => setTimeout(resolve, 20))
+    process.off('unhandledRejection', notice)
+    assert.deepEqual(broken.map(event => Object.keys(event)), [['text'], ['error']])
+    assert.doesNotMatch(broken[1].error, /비밀/)
+    assert.deepEqual(unnoticed, [])
     console.log('AI report checks passed')
   } finally {
     globalThis.fetch = fetch

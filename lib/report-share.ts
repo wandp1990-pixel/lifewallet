@@ -15,13 +15,16 @@ function namesEarlierMonth(title: string, month: number) {
 }
 
 // The report as it leaves the app, sent to Gemini or copied for another AI. It has no
-// transaction or wish text and no internal ID. Rows name each field that they share, so a
-// field added to MonthlyReport later stays inside until it is listed here.
+// transaction or wish text and no internal ID. Every shared field is named, so a field
+// added to MonthlyReport later stays inside until it is listed here.
 export function shareableReport(report: MonthlyReport) {
-  const { period, debtStrategy, savingsSummary, anomalies } = report
+  const { period, debtStrategy, savingsSummary, anomalies, essentialityBreakdown } = report
   return {
-    period,
-    summary: report.summary,
+    period: pick(period, 'year', 'month', 'from', 'to', 'previousFrom', 'previousTo'),
+    summary: pick(report.summary,
+      'income', 'expense', 'loanRepayment', 'loanPrincipal', 'loanInterest', 'transferFees', 'outflow', 'balance',
+      'savingsRate', 'incomeChangeRate', 'expenseChangeRate', 'income3mAvg', 'expense3mAvg', 'incomeVs3mRate',
+      'expenseVs3mRate', 'totalAssets', 'totalDebt', 'netWorth', 'netWorthChange', 'pointInTimeUncertain'),
     categoryAnalysis: report.categoryAnalysis.map(row => pick(row,
       'name', 'amount', 'budget', 'hasBudget', 'budgetRate', 'share', 'count', 'overBudget', 'avg3m', 'vsAvg3mRate')),
     debtStrategy: {
@@ -53,7 +56,10 @@ export function shareableReport(report: MonthlyReport) {
       newRecurring: anomalies.newRecurring.map(item => pick(item, 'detail', 'amount', 'metric')),
       missingRecurring: anomalies.missingRecurring.map(item => pick(item, 'detail', 'amount', 'metric')),
     },
-    essentialityBreakdown: report.essentialityBreakdown,
+    essentialityBreakdown: {
+      ...pick(essentialityBreakdown, 'totalExpense', 'needsIncomeRatio', 'wantsIncomeRatio', 'savingsRate'),
+      buckets: essentialityBreakdown.buckets.map(bucket => pick(bucket, 'key', 'label', 'amount', 'share')),
+    },
     targetBalanceAlerts: report.targetBalanceAlerts.map(alert => pick(alert, 'name', 'balance', 'targetBalance', 'shortfall')),
   }
 }

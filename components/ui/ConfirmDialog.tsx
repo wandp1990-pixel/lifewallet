@@ -73,6 +73,13 @@ export default function ConfirmDialog({
         e.preventDefault()
         if (!loading) onClose()
       }}
+      onClose={e => {
+        // A page can refuse Escape or Android Back only once per tap. After that the
+        // browser closes the dialog itself, so keep it until the request has an answer.
+        if (e.currentTarget.open) return
+        if (loading) e.currentTarget.showModal()
+        else onClose()
+      }}
       onKeyDown={e => {
         // Escape belongs to the top dialog, not the sheet underneath it.
         if (e.key === 'Escape') e.stopPropagation()

@@ -4,6 +4,19 @@ body:has(dialog:modal) { overflow: hidden; }
 
 /* 로그인 상태를 확인하는 동안 대화상자(visibility)와 차트 툴팁(opacity)까지 함께 가린다. */
 [data-ledger-concealed] body { visibility: hidden; opacity: 0; }
+/* 확인이 길어질 때만 보이는 안내. 멈춘 줄 알고 새로고침하면 입력한 내용이 사라진다. */
+[data-ledger-concealed]::after {
+  content: '로그인 상태를 확인하고 있습니다';
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  font-family: var(--font-sans);
+  font-size: 14px;
+  color: var(--color-text-sub);
+  animation: ledger-checking 0s 1s both;
+}
+@keyframes ledger-checking { from { opacity: 0; } to { opacity: 1; } }
 
 @theme inline {
   --font-sans: 'Pretendard', -apple-system, BlinkMacSystemFont, sans-serif;

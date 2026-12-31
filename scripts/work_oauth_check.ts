@@ -20,6 +20,7 @@ async function main() {
   process.env.GOOGLE_CLIENT_SECRET = 'local-test-secret'
   process.env.WORK_MCP_TOKEN = randomBytes(32).toString('hex')
   const { getWorkAuth } = await import('../lib/work-auth')
+  const { workAuthSchema } = await import('../lib/work-auth-schema')
   const { isWorkOwner } = await import('../lib/work-auth-config')
   const { default: db } = await import('../lib/db')
   const originalFetch = globalThis.fetch
@@ -30,7 +31,7 @@ async function main() {
     try { await run() } finally { consoles.forEach(method => method.mock.restore()) }
     assert.ok(logged.length)
     for (const line of logged) {
-      assert.match(line, /^\[auth\] /)
+      assert.match(line, /^\[(auth|db)\] /)
       assert.doesNotMatch(line, /[@/=?:]|private|select |work_auth|\w{30}/i)
     }
   }
@@ -44,9 +45,8 @@ async function main() {
     const { GET: appAssets } = await import('../app/api/assets/route')
     const { POST } = await import('../app/api/mcp/route')
     const { NextRequest } = await import('next/server')
-    // The database is out of reach when the server starts.
-    const unreachable = mock.method(db, 'executeMultiple', async () => { throw new Error('SELECT private FROM work_auth_user: owner@example.com') })
-    await withPrivateLogs(async () => {
+    const { register: startServer } = await import('../instrumentation')
+    async function refuseWithoutDatabase() {
       const headers = { authorization: 'Bearer private', cookie: 'private=1' }
       for (const response of [
         await appAssets(new NextRequest(origin + '/api/assets', { headers })),
@@ -59,8 +59,18 @@ async function main() {
         assert.equal(response.headers.get('cache-control'), 'no-store')
         assert.doesNotMatch(await response.text(), /private|select|owner@/i)
       }
-    })
-    unreachable.mock.restore()
+    }
+    // The database is out of reach when the server starts.
+    const outOfReach = mock.method(db, 'executeMultiple', async () => { throw new Error('SELECT private FROM work_auth_user: owner@example.com') })
+    process.env.NEXT_RUNTIME = 'nodejs'
+    await withPrivateLogs(async () => { await startServer(); await refuseWithoutDatabase() })
+    outOfReach.mock.restore()
+    // Then only the login library fails. It has a connection of its own and reads while it starts.
+    await db.executeMultiple(workAuthSchema)
+    await db.execute('ALTER TABLE work_auth_oauth_resource RENAME COLUMN identifier TO moved')
+    await withPrivateLogs(refuseWithoutDatabase)
+    await db.execute('ALTER TABLE work_auth_oauth_resource RENAME COLUMN moved TO identifier')
+    // Neither failure may last.
     const auth = await getWorkAuth()
     assert.ok(auth)
     // Google's answer about the account that signs in. No request leaves this process.
@@ -86,7 +96,10 @@ async function main() {
       const started = await authRoute(request('/api/auth/sign-in/social', 'POST', { provider: 'google', callbackURL: '/' }))
       const state = new URL((await started.json()).url).searchParams.get('state')
       const stateCookie = started.headers.getSetCookie().map(value => value.split(';')[0]).join('; ')
-      return authRoute(new Request(origin + '/api/auth/callback/google?code=private-code&state=' + state, { headers: { cookie: stateCookie } }))
+      const answer = await authRoute(new Request(origin + '/api/auth/callback/google?code=private-code&state=' + state, { headers: { cookie: stateCookie } }))
+      // Only three sign-ins may start within ten seconds, which is not part of this check.
+      await db.execute('DELETE FROM work_auth_rate_limit')
+      return answer
     }
     const loginCookie = (response: Response) => response.headers.getSetCookie().find(value => value.startsWith(ctx.authCookies.sessionToken.name + '='))
     await withPrivateLogs(async () => {
@@ -102,8 +115,8 @@ async function main() {
     assert.match(loginCookie(allowed)!, /^__Secure-.*; Max-Age=3600; Path=\/; HttpOnly; Secure; SameSite=Lax$/)
     assert.equal((await appAssets(new NextRequest(origin + '/api/assets', { headers: { cookie: loginCookie(allowed)!.split(';')[0] } }))).status, 200)
     const owner = (await ctx.internalAdapter.findUserByEmail('owner@example.com'))!.user
-    // Only three sign-ins may start within ten seconds. Later ones are not part of that check.
-    await db.execute('DELETE FROM work_auth_rate_limit')
+    assert.equal((await googleLogin('owner@example.com', true)).headers.get('location'), '/')
+    for (const table of ['user', 'account']) assert.equal((await db.execute('SELECT * FROM work_auth_' + table)).rows.length, 1, 'A later login finds the same ' + table)
     // More logins of the same owner, written directly to choose when they end.
     const now = new Date()
     async function signIn(id: string, userId: string, lifetime = 3600000) {
@@ -265,6 +278,9 @@ async function main() {
     assert.equal((await tokenRequest(tokenFields)).status, 400, 'Authorization code must be single-use')
     assert.equal((await tokenRequest({ grant_type: 'refresh_token', client_id: client.client_id, refresh_token: renewed.refresh_token, resource: origin + '/api/mcp' })).status, 400, 'Code replay revokes the refresh grant')
     const laterCookie = await signIn('later-session', owner.id)
+    await db.execute('ALTER TABLE work_auth_user RENAME TO moved_user')
+    await withPrivateLogs(() => refuseEverywhere('unreadable user', 503, { cookie: laterCookie }))
+    await db.execute('ALTER TABLE moved_user RENAME TO work_auth_user')
     await db.executeMultiple('ALTER TABLE work_auth_session RENAME TO moved_session; ALTER TABLE work_auth_verification RENAME TO moved_verification')
     await withPrivateLogs(async () => {
       await refuseEverywhere('unreadable login', 503, { cookie: laterCookie })

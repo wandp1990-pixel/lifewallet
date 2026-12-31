@@ -285,6 +285,9 @@ export function streamFinancialReport(
         try {
           const model = genai.getGenerativeModel({ model: modelName, systemInstruction: SYSTEM_PROMPT })
           const result = await model.generateContentStream(userMessage, { signal })
+          // The SDK collects the answer a second time. Nothing reads that copy, and left alone
+          // its failure would reach the server log with the text of the analysis.
+          result.response.catch(() => {})
           for await (const chunk of result.stream) {
             if (cancelled || signal.aborted) break
             const text = chunk.text()

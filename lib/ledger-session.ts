@@ -30,27 +30,33 @@ export function createLedgerSession(browser: () => Browser = () => globalThis as
     browser().document.documentElement.toggleAttribute('data-ledger-concealed', on)
   }
 
-  function end() {
+  // `refused` means that the login itself is over. A tab that only got no answer closes
+  // alone: other tabs may still know a login that lasts.
+  function end(refused: boolean) {
     if (ended) return
     ended = true
     clearTimeout(timer)
     lifetime.abort()
     // LedgerSessionGate unmounts the store, the SWR cache and every open form.
     listeners.forEach(listener => listener())
-    try { browser().localStorage.setItem(ENDED_KEY, crypto.randomUUID()) } catch { /* storage may be disabled */ }
+    if (refused) {
+      try { browser().localStorage.setItem(ENDED_KEY, crypto.randomUUID()) } catch { /* storage may be disabled */ }
+    }
     // Replace the entry, so that Back does not lead to the page that was open.
     browser().location.replace('/login')
   }
 
   async function request(url: string, init: RequestInit = {}) {
     if (ended) throw new Error('로그인이 필요합니다.')
+    // An answer may wait here while the device sleeps, so count from the time of asking.
+    const asked = Date.now()
     const response = await browser().fetch(url, { ...init, signal: init.signal ?? lifetime.signal })
-    if (response.status === 401 || response.status === 403) end()
+    if (response.status === 401 || response.status === 403) end(true)
     // An answer that was under way when the login ended must not bring data back.
     if (ended) throw new Error('로그인이 필요합니다.')
     const seconds = response.headers.get(SESSION_EXPIRES_HEADER)
     if (seconds !== null) {
-      deadline = Date.now() + Number(seconds) * 1000
+      deadline = asked + Number(seconds) * 1000
       check()
     }
     return response
@@ -65,9 +71,9 @@ export function createLedgerSession(browser: () => Browser = () => globalThis as
     deadline = Infinity
     try {
       const response = await request(SESSION_URL, { cache: 'no-store', signal: AbortSignal.timeout(ANSWER_TIMEOUT) })
-      if (!response.ok) end()
+      if (!response.ok) end(false)
     } catch {
-      end()
+      end(false)
     }
     confirming = false
     seen = mark
@@ -116,7 +122,7 @@ export function createLedgerSession(browser: () => Browser = () => globalThis as
         method: 'DELETE', cache: 'no-store', signal: AbortSignal.timeout(ANSWER_TIMEOUT),
       })
       // 401: an earlier attempt or the time limit has already ended it.
-      if (response.ok || response.status === 401) end()
+      if (response.ok || response.status === 401) end(true)
     } catch { /* offline or too slow */ }
     return ended
   }
