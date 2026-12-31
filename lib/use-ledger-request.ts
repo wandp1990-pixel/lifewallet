@@ -1,5 +1,6 @@
 'use client'
 import { useState } from 'react'
+import { ledgerSession } from './ledger-session'
 
 // A timeout or a temporary rejection of a retry cannot tell us whether
 // the original write committed. Preserve its key until a definitive response.
@@ -7,7 +8,7 @@ export function createLedgerRequest() {
   const defaultDraft = {}
   const drafts = new WeakMap<object, Map<string, string>>()
   return async function ledgerRequest(url: string, options: RequestInit = {}, draft: object = defaultDraft) {
-    if (!options.method || options.method.toUpperCase() === 'GET') return fetch(url, options)
+    if (!options.method || options.method.toUpperCase() === 'GET') return ledgerSession.fetch(url, options)
     const intent = JSON.stringify([url, options.method, options.body ?? null])
     let pending = drafts.get(draft)
     if (!pending) {
@@ -18,8 +19,7 @@ export function createLedgerRequest() {
     pending.set(intent, key)
     const headers = new Headers(options.headers)
     headers.set('Idempotency-Key', key)
-    const response = await fetch(url, { ...options, headers })
-    if (response.status === 401 || response.status === 403) window.location.assign('/login')
+    const response = await ledgerSession.fetch(url, { ...options, headers })
     if (response.status < 500 && ![408, 425, 429].includes(response.status)) {
       if (response.ok) {
         const receipt = await response.clone().json()

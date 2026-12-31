@@ -6,8 +6,11 @@ import useSWR from 'swr'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { Check, ClipboardCopy, Loader2, Pencil, RefreshCw, Sparkles, Trash2 } from 'lucide-react'
+import ConfirmDialog from '@/components/ui/ConfirmDialog'
 import { fetcher } from '@/lib/fetcher'
+import { ledgerSession } from '@/lib/ledger-session'
 import type { MonthlyReport } from '@/lib/report'
+import { shareableReport } from '@/lib/report-share'
 import type { AiReport } from '@/lib/types'
 
 // AI 재무 분석 섹션 — financial-advisor 스킬 결과를 붙여넣어 월별 저장.
@@ -47,7 +50,7 @@ function CopyReportButton({ report }: { report: MonthlyReport }) {
   const [copied, setCopied] = useState(false)
   async function copy() {
     try {
-      await navigator.clipboard.writeText(JSON.stringify(report, null, 2))
+      await navigator.clipboard.writeText(JSON.stringify(shareableReport(report), null, 2))
       setCopied(true)
       setTimeout(() => setCopied(false), 2000)
     } catch {
@@ -83,6 +86,7 @@ function MonthlyAnalysis({ report, year, month, monthStartDay }: Props) {
   const [generating, setGenerating] = useState(false)
   const [streamed, setStreamed] = useState('')
   const [actionError, setActionError] = useState('')
+  const [confirming, setConfirming] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const abortRef = useRef<AbortController | null>(null)
   useEffect(() => () => abortRef.current?.abort(), [])
@@ -95,7 +99,7 @@ function MonthlyAnalysis({ report, year, month, monthStartDay }: Props) {
     setStreamed('')
     setActionError('')
     try {
-      const res = await fetch('/api/report/ai/generate', {
+      const res = await ledgerSession.fetch('/api/report/ai/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/x-ndjson' },
         body: JSON.stringify({ year, month, monthStartDay }),
@@ -141,7 +145,7 @@ function MonthlyAnalysis({ report, year, month, monthStartDay }: Props) {
     setActionError('')
     setSaving(true)
     try {
-      const res = await fetch('/api/report/ai', {
+      const res = await ledgerSession.fetch('/api/report/ai', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ year, month, content: draft }),
@@ -158,17 +162,18 @@ function MonthlyAnalysis({ report, year, month, monthStartDay }: Props) {
   }
 
   async function remove() {
-    if (deleting || !confirm('이 달의 AI 재무 분석을 삭제할까요?')) return
+    if (deleting) return
     setDeleting(true)
     setActionError('')
     try {
-      const res = await fetch(url, { method: 'DELETE' })
+      const res = await ledgerSession.fetch(url, { method: 'DELETE' })
       if (!res.ok || !(await res.json()).ok) throw new Error()
       await mutate(null, { revalidate: false })
     } catch {
       setActionError('삭제 결과를 확인하지 못했습니다. 다시 시도해 주세요.')
     } finally {
       setDeleting(false)
+      setConfirming(false)
     }
   }
 
@@ -199,7 +204,7 @@ function MonthlyAnalysis({ report, year, month, monthStartDay }: Props) {
             </button>
             <button
               type="button"
-              onClick={remove}
+              onClick={() => setConfirming(true)}
               disabled={deleting}
               className="inline-flex h-11 items-center gap-1 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 text-[13px] font-semibold text-[var(--color-expense)] hover:bg-[var(--color-surface-sub)]"
             >
@@ -280,7 +285,7 @@ function MonthlyAnalysis({ report, year, month, monthStartDay }: Props) {
           <div className="space-y-3">
             <p className="text-[14px] text-[var(--color-text-body)]">이 달의 AI 재무 분석이 아직 없습니다.</p>
             <p className="text-[13px] leading-relaxed text-[var(--color-text-sub)]">
-              <strong className="text-[var(--color-text-body)]">AI로 생성</strong>을 누르면 앱이 직접 보고서를 분석·저장합니다. 또는 보고서 데이터를 복사해 외부 AI에 붙여넣고 결과를 직접 저장할 수도 있습니다.
+              <strong className="text-[var(--color-text-body)]">AI로 생성</strong>을 누르면 앱이 직접 보고서를 분석·저장합니다. 또는 보고서 데이터를 복사해 외부 AI에 붙여넣고 결과를 직접 저장할 수도 있습니다. 두 경우 모두 금액과 분류·대출·목표·계좌 이름이 외부 AI에 전달되며, 거래 내용과 위시리스트 이름은 제외됩니다.
             </p>
             <div className="flex flex-wrap gap-2">
               <button
@@ -303,6 +308,14 @@ function MonthlyAnalysis({ report, year, month, monthStartDay }: Props) {
           </div>
         )}
       </div>
+      <ConfirmDialog
+        open={confirming}
+        title="이 달의 AI 재무 분석을 삭제할까요?"
+        confirmLabel="삭제"
+        loading={deleting}
+        onConfirm={remove}
+        onClose={() => setConfirming(false)}
+      />
     </section>
   )
 }

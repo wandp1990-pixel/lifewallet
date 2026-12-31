@@ -1,3 +1,4 @@
+export const loginHours = 1
 export const workScopes = ['openid', 'profile', 'email', 'offline_access', 'ledger:read', 'ledger:write']
 
 export function isWorkOwner(email: unknown, verified: unknown): boolean {

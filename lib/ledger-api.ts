@@ -2,6 +2,8 @@ import { randomUUID, timingSafeEqual } from 'node:crypto'
 import { NextRequest, NextResponse } from 'next/server'
 import { isWorkOwner } from './work-auth-config'
 import { errorResult, LedgerError } from './ledger-errors'
+import { SESSION_EXPIRES_HEADER } from './ledger-session'
+import { logAuthEvent } from './auth-log'
 
 // This database is one owner's ledger. Never accept a user/owner ID from input.
 export function legacyOwnerToken(request: Request) {
@@ -31,26 +33,29 @@ export function ownerApi<T extends unknown[]>(
   handler: (request: NextRequest, ...args: T) => Promise<Response>,
 ) {
   return async (request: NextRequest, ...args: T): Promise<Response> => {
-    const headers = { 'Cache-Control': 'no-store' }
-    if (hasForeignOrigin(request))
-      return NextResponse.json({ error: 'Forbidden origin' }, { status: 403, headers })
+    const headers = new Headers({ 'Cache-Control': 'no-store' })
+    const refuse = (error: string, status: number) => NextResponse.json({ error }, { status, headers })
+    if (hasForeignOrigin(request)) return refuse('Forbidden origin', 403)
     if (!legacyOwnerToken(request)) {
-      const { getWorkAuth } = await import('./work-auth')
-      const auth = await getWorkAuth()
-      if (!auth)
-        return NextResponse.json(
-          { error: '소유자 인증 설정이 필요합니다' },
-          { status: 503, headers },
-        )
-      const session = await auth.api.getSession({ headers: request.headers })
-      if (!session)
-        return NextResponse.json({ error: '로그인이 필요합니다' }, { status: 401, headers })
-      if (!isWorkOwner(session.user.email, session.user.emailVerified))
-        return NextResponse.json({ error: 'Forbidden' }, { status: 403, headers })
+      let session
+      try {
+        const { getWorkAuth } = await import('./work-auth')
+        const auth = await getWorkAuth()
+        if (!auth) return refuse('소유자 인증 설정이 필요합니다', 503)
+        session = await auth.api.getSession({ headers: request.headers })
+      } catch (error) {
+        // Left to Next, the raw error would reach the server log.
+        logAuthEvent('error', 'Session check failed', error)
+        return refuse('로그인 상태를 확인하지 못했습니다. 잠시 후 다시 시도해주세요', 503)
+      }
+      if (!session) return refuse('로그인이 필요합니다', 401)
+      if (!isWorkOwner(session.user.email, session.user.emailVerified)) return refuse('Forbidden', 403)
+      const secondsLeft = Math.ceil((session.session.expiresAt.getTime() - Date.now()) / 1000)
+      if (request.method === 'GET') headers.set(SESSION_EXPIRES_HEADER, String(secondsLeft))
     }
     try {
       const response = await handler(request, ...args)
-      response.headers.set('Cache-Control', 'no-store')
+      headers.forEach((value, name) => response.headers.set(name, value))
       return response
     } catch (error) {
       const detail = errorResult(error)

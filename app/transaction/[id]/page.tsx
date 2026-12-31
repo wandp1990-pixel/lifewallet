@@ -2,6 +2,7 @@
 
 import { useState, useEffect, use } from 'react'
 import TransactionForm from '@/components/transaction/TransactionForm'
+import { ledgerSession } from '@/lib/ledger-session'
 import type { Transaction } from '@/lib/types'
 
 interface Props {
@@ -22,13 +23,9 @@ function TransactionEditor({ id }: { id: string }) {
     const controller = new AbortController()
     async function load() {
       try {
-        const res = await fetch(`/api/transactions/${encodeURIComponent(id)}`, {
+        const res = await ledgerSession.fetch(`/api/transactions/${encodeURIComponent(id)}`, {
           signal: controller.signal, cache: 'no-store',
         })
-        if (res.status === 401 || res.status === 403) {
-          window.location.assign('/login')
-          return
-        }
         if (res.status === 404) {
           setError('거래를 찾을 수 없습니다.')
           return

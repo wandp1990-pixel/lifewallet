@@ -2,6 +2,7 @@ import Link from 'next/link'
 import { ChevronRight } from 'lucide-react'
 import MonthStartSetting from '@/components/settings/MonthStartSetting'
 import AppRefreshButton from '@/components/settings/AppRefreshButton'
+import LogoutButton from '@/components/settings/LogoutButton'
 
 const MORE_ITEMS = [
   { href: '/dashboard', label: '대시보드' },
@@ -78,6 +79,7 @@ export default function SettingsPage() {
       <section className="flex flex-col gap-2">
         <p className="text-xs font-semibold text-[var(--color-text-sub)] px-1">앱</p>
         <AppRefreshButton />
+        <LogoutButton />
       </section>
     </div>
   )

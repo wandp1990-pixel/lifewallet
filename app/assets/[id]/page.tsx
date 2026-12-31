@@ -259,7 +259,6 @@ export default function AssetDetailPage({ params }: Props) {
     ready && listed?.track_detail ? ['asset-history', id] : null,
     async () => {
       const res = await request(`/api/assets/${encodeURIComponent(id)}`, { cache: 'no-store' })
-      if (res.status === 401 || res.status === 403) window.location.assign('/login')
       const detail = await res.json()
       if (!res.ok) {
         if (res.status === 404) recoverAsset(id, res.status, detail?.error_detail)

@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from 'next'
 import './globals.css'
 import { StoreProvider } from '@/lib/store'
 import AppLayout from '@/components/layout/AppLayout'
+import LedgerSessionGate from '@/components/layout/LedgerSessionGate'
 import SWRProvider from '@/components/SWRProvider'
 
 export const metadata: Metadata = {
@@ -38,11 +39,13 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@600;700&display=swap" />
       </head>
       <body className="h-dvh overflow-hidden">
-        <SWRProvider>
-          <StoreProvider>
-            <AppLayout>{children}</AppLayout>
-          </StoreProvider>
-        </SWRProvider>
+        <LedgerSessionGate>
+          <SWRProvider>
+            <StoreProvider>
+              <AppLayout>{children}</AppLayout>
+            </StoreProvider>
+          </SWRProvider>
+        </LedgerSessionGate>
       </body>
     </html>
   )

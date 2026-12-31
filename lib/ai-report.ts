@@ -1,5 +1,6 @@
 import { GoogleGenerativeAI } from '@google/generative-ai'
 import type { MonthlyReport } from './report'
+import { shareableReport } from './report-share'
 import type { AiReport } from './types'
 
 const MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite']
@@ -60,13 +61,13 @@ summary의 총자산·총부채·순자산과 전월 대비 순자산 증감을 
 예산이 설정된 카테고리 중 초과한 항목(overBudget=true)이 있으면 표 아래에 "예산 초과: {카테고리} {초과액}"으로 명시하라. 3개월 평균 대비 크게 급증한 카테고리가 있으면 함께 짚되, 데이터가 1개월치면 급증으로 단정하지 말 것.
 
 ### 4. 이월분 / 당월 생활비 분리 (anomalies.largeExpenses 필수 분석)
-anomalies.largeExpenses를 확인해 전달 비용(월세·카드값 등 title에 "전월"·"이전달"·"N월" 포함되거나 날짜가 보고월 초에 몰린 항목)을 이월분으로 분류하라.
+anomalies.largeExpenses를 확인해 전달 비용(월세·카드값 등 previousMonthLabel이 true이거나 날짜가 보고월 초에 몰린 항목)을 이월분으로 분류하라.
 이월분 분류 대상은 **expense 항목에 한정**한다. largeExpenses 항목의 detail이 "대출 상환"으로 시작하면 원금과 이자 모두 이월분에서 제외하라.
 (주의: largeExpenses는 단건 금액 Top 5만 담는다. Top 5 밖의 이월성 지출은 여기에 안 보일 수 있으니 "이 목록이 이월분 전부"라고 단정하지 말 것.)
 이월분이 있으면:
-- 건별 금액·날짜를 나열
+- 건별 분류·금액·날짜를 나열
 - 이월분 합계 = 이월분 항목들의 합산 금액 (반드시 덧셈 명시)
-- 당월 순수 생활비 = summary.expense - 이월분 합계 (반드시 뺄셈식 명시, 예: ₩1,357,606 - ₩491,290 = ₩866,316)
+- 당월 순수 생활비 = summary.expense - 이월분 합계 (반드시 뺄셈식 명시, 예: ₩1,000,000 - ₩400,000 = ₩600,000)
 이월분이 없으면 섹션 생략.
 
 ### 5. 50/30/20 구성
@@ -116,8 +117,8 @@ savingsSummary.goals 기반. 배열이 비어 있으면 이 섹션 전체를 생
 
 ### 10. 이상 거래 탐지
 anomalies.newRecurring(새로 반복되는 결제 패턴)과 anomalies.missingRecurring(이달 빠진 정기 결제)을 다룬다. **둘 다 비어 있으면 이 섹션 전체를 생략하라.**
-- newRecurring 항목이 있으면: "정기 결제로 보이는데 반복 거래 미등록 — 등록 권장" 관점에서 항목별 내용·금액·발생 횟수를 나열하라.
-- missingRecurring 항목이 있으면: "지난달에는 있었으나 이달 빠진 정기 결제 — 구독 해지 또는 결제 누락을 확인하라" 관점에서 나열하라.
+- newRecurring 항목이 있으면: "정기 결제로 보이는데 반복 거래 미등록 — 등록 권장" 관점에서 항목별 분류·금액·발생 횟수를 나열하라.
+- missingRecurring 항목이 있으면: "지난달에는 있었으나 이달 빠진 정기 결제 — 구독 해지 또는 결제 누락을 확인하라" 관점에서 분류·금액을 나열하라.
 
 ### 11. 현금흐름
 cashflowTimeline의 누적 수지는 월초 0원부터 계산되며 실제 계좌 잔액과 구분한다. 다음 내용을 포함하라.
@@ -151,6 +152,7 @@ targetBalanceAlerts 배열이 비어 있으면 섹션 생략. 항목이 있으�
 - 전월 대비·3개월 평균 대비 증감률이 null이면(전월 0 또는 신규) 증감률을 지어내지 말고 "비교 불가/데이터 부족"으로 처리
 - 순자산 증감(netWorthChange)과 월 수지(balance)는 각 항목에 제공된 값을 그대로 사용하라.
 - 저축 목표·위시리스트 없으면 해당 섹션 생략
+- 거래 내용과 위시리스트 이름은 데이터에 없다. 추측해서 쓰지 말고 분류·금액·날짜로 서술하라. 거래를 확인해야 하면 앱 보고서의 "이상치·패턴 탐지"를 보라고 안내하라.
 - **JSON 필드명을 보고서 본문에 절대 그대로 쓰지 말 것.** 코드블록(\`)으로 감싸도 안 됨. actualOutflow·actualIncome·expectedBalance·annualOutlook·loanRepayment·essentiality·cashflowTimeline·healthMetrics 등 모든 영문 키는 한국어로 해석해 서술 (예: actualOutflow → "예상 총 유출", actualIncome → "예상 수입", annualOutlook → "연간 전망", nextMonthForecast → "다음 달 예상")
 
 ## 사용자 재무 우선순위
@@ -184,7 +186,7 @@ const LEAKED_KEYS = [
   'totalAssets', 'totalDebt', 'netWorth', 'netWorthChange', 'savingsSummary',
   'loanPrincipal', 'loanInterest', 'transferFees', 'monthlyInterestEstimate',
   'newRecurring', 'missingRecurring', 'recommendations', 'wishlistEvents', 'totalPlannedOutflow',
-  'requiredMonthlySavings', 'vsAvg3mRate',
+  'requiredMonthlySavings', 'vsAvg3mRate', 'previousMonthLabel',
 ]
 
 export interface ReportValidation {
@@ -246,7 +248,7 @@ export function sanitizeGeneratedReport(text: string, report: MonthlyReport): st
 }
 
 function buildUserMessage(report: MonthlyReport): string {
-  return `다음은 ${report.period.year}년 ${report.period.month}월 재무 보고서 데이터입니다. 위 규칙에 따라 한국어 마크다운 재무 분석 보고서를 작성해주세요.\n\n${JSON.stringify(report)}`
+  return `다음은 ${report.period.year}년 ${report.period.month}월 재무 보고서 데이터입니다. 위 규칙에 따라 한국어 마크다운 재무 분석 보고서를 작성해주세요.\n\n${JSON.stringify(shareableReport(report))}`
 }
 
 // 앱은 저장 완료를 확인하는 NDJSON을 요청한다. 기본 응답은 기존 텍스트 스트림이다.
@@ -283,6 +285,9 @@ export function streamFinancialReport(
         try {
           const model = genai.getGenerativeModel({ model: modelName, systemInstruction: SYSTEM_PROMPT })
           const result = await model.generateContentStream(userMessage, { signal })
+          // The SDK collects the answer a second time. Nothing reads that copy, and left alone
+          // its failure would reach the server log with the text of the analysis.
+          result.response.catch(() => {})
           for await (const chunk of result.stream) {
             if (cancelled || signal.aborted) break
             const text = chunk.text()
