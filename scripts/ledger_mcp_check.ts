@@ -387,6 +387,7 @@ async function main() {
       category_id: salary,
     })
     assert.equal(failed.error.code, 'STORAGE_ERROR')
+    assert.match(failed.error.message, /같은 request_id로 재시도/)
     assert.equal(await count(), 0)
     assert.equal(await balance(bank), 1_000_000)
     assert.equal(
@@ -644,6 +645,28 @@ async function main() {
       ),
     )
     assert.equal(workTools.length, 18)
+
+    // A failed read has no request to repeat, and an app user knows no request_id.
+    // None of the answers carries the database's own words.
+    const { GET: listApp } = await import('../app/api/transactions/route')
+    const app = (method: string, body?: Record<string, unknown>) => new NextRequest(
+      `https://test.example/api/transactions?from=${yesterday}&to=${today}`,
+      { method, headers, body: body && JSON.stringify(body) },
+    )
+    await db.execute('ALTER TABLE transactions RENAME TO moved')
+    const unread = await rpc('query_ledger', period)
+    assert.deepEqual(unread, { error: {
+      code: 'STORAGE_ERROR', message: '조회하지 못했습니다. 잠시 후 다시 시도하세요.', details: {}, retryable: true,
+    } })
+    for (const [response, message] of [
+      [await listApp(app('GET')), '불러오지 못했습니다. 잠시 후 다시 시도해주세요.'],
+      [await createApp(app('POST', excludedExpense)), '처리 결과를 확인하지 못했습니다. 다시 시도해주세요.'],
+    ] as const) {
+      assert.equal(response.status, 500)
+      assert.deepEqual(await response.json(), { error: message, error_detail: {
+        code: 'STORAGE_ERROR', message, details: {}, retryable: true,
+      } })
+    }
     console.log(
       'Ledger MCP PASS: supplied examples; checkpoint confirmation; create/query/update/requery/delete; totals across pages; principal/interest; same-day double-count prevention; concurrent/legacy/app retries; atomic rollback; invalid IDs/inputs; auth denial; audit; KST; shared app persistence.',
     )

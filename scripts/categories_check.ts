@@ -82,6 +82,8 @@ async function main() {
     }
     const edited = await edit(request('PATCH', { name: 'Concurrent' }), { params: Promise.resolve({ id: 'a' }) })
     assert.equal(edited.status, 200)
+    for (const invalid of [undefined, null, [], 'name'])
+      assert.equal((await edit(request('PATCH', invalid), { params: Promise.resolve({ id: 'a' }) })).status, 400)
     assert.equal((await save(stale)).status, 400)
     assert.equal((await (await save(body, 'list')).json())[2].name, 'Concurrent')
     assert.equal((await POST(request('POST', { type: 'income', name: 'Other' }))).status, 201)

@@ -193,8 +193,7 @@ export const workTools = [
   ),
   tool(
     'record_receipt',
-    '기존 호환: 영수증 한 건을 지출로 저장. date/amount/asset_id/category_id/content 필수. 금액·상호·분류가 불명확하면 질문.' +
-      balanceRule,
+    '기존 호환: 영수증 한 건을 지출로 저장. date/amount/asset_id/category_id/content 필수. 금액·상호·분류가 불명확하면 질문. balance_date 당일/이전 영수증은 묻지 않고 기준 잔액에 이미 포함된 것으로 저장하므로 잔액이 줄지 않음. 포함되지 않았거나 확실하지 않으면 record_transaction을 사용.',
     schema(
       {
         ...request,
@@ -232,7 +231,7 @@ export const workTools = [
   ),
   tool(
     'update_transaction',
-    '거래 수정 및 기존 잔액 효과 취소 후 재반영. transaction_id 또는 selector 하나 필수. selector가 여러 거래와 일치하면 AMBIGUOUS_TARGET 후보를 사용자에게 제시하여 선택. changes에 변경 필드만 입력. loan_repayment는 amount=원금+이자, fee=이자.' +
+    '거래 수정 및 기존 잔액 효과 취소 후 재반영. transaction_id 또는 selector 하나 필수. selector가 여러 거래와 일치하면 AMBIGUOUS_TARGET 후보를 사용자에게 제시하여 선택. changes에 변경 필드만 입력. type을 바꾸면 이전 유형의 분류·수수료와 쓰지 않는 계좌는 비워지므로 새 유형의 계좌·분류·fee를 함께 입력. loan_repayment로 바꿀 때 fee 필수. loan_repayment는 amount=원금+이자, fee=이자.' +
       balanceRule,
     schema({ ...request, ...target, changes: schema(transactionProps) }, ['request_id', 'changes']),
     true,
@@ -435,6 +434,20 @@ function changes(a: Data): Data {
     fail('MISSING_INFORMATION', '변경할 필드를 입력해주세요.', { fields: ['changes'] })
   return value
 }
+// As in the app's form, a new type starts without the accounts, category and fee
+// that only the previous type had.
+function changesForType(fields: Data, old: Transaction): Data {
+  if (fields.type === undefined || fields.type === old.type) return fields
+  if (fields.type === 'loan_repayment' && fields.fee === undefined)
+    fail('MISSING_INFORMATION', '상환 금액에 포함된 이자를 fee에 입력해주세요. 이자가 없으면 0입니다.', { fields: ['changes.fee'] })
+  const paired = fields.type === 'transfer' || fields.type === 'loan_repayment'
+  return {
+    category_id: '',
+    fee: 0,
+    ...(paired ? { asset_id: '' } : { from_asset_id: '', to_asset_id: '' }),
+    ...fields,
+  }
+}
 const loanFields = [
   'balance',
   'balance_date',
@@ -571,8 +584,11 @@ export async function callWorkTool(name: string, a: Data): Promise<Record<string
           true,
         )
       }
-      if (name === 'update_transaction')
-        return saveTransaction(tx, requestId, changes(a), await selectTransaction(tx, a), true)
+      if (name === 'update_transaction') {
+        const fields = changes(a)
+        const old = await selectTransaction(tx, a)
+        return saveTransaction(tx, requestId, changesForType(fields, old), old, true)
+      }
       if (name === 'delete_transaction')
         return deleteTransaction(tx, requestId, await selectTransaction(tx, a))
       if (name === 'create_asset' || name === 'create_loan') {

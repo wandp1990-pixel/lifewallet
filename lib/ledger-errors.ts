@@ -15,13 +15,14 @@ export class LedgerError extends Error {
 export function fail(code: string, message: string, details: Record<string, unknown> = {}): never {
   throw new LedgerError(code, message, details)
 }
-export function errorResult(error: unknown) {
+// `unexpected` replaces the message of any other error, which can carry a statement or data.
+// It is written for its reader: a person at a screen, or an AI that repeats the request.
+export function errorResult(error: unknown, unexpected: string) {
   return error instanceof LedgerError
     ? { code: error.code, message: error.message, details: error.details, retryable: false }
     : {
         code: 'STORAGE_ERROR',
-        message:
-          '저장을 확인할 수 없습니다. 성공으로 간주하지 말고 같은 request_id로 재시도하세요.',
+        message: unexpected,
         details: {},
         retryable: true,
       }

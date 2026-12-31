@@ -58,7 +58,9 @@ export function ownerApi<T extends unknown[]>(
       headers.forEach((value, name) => response.headers.set(name, value))
       return response
     } catch (error) {
-      const detail = errorResult(error)
+      const detail = errorResult(error, request.method === 'GET'
+        ? '불러오지 못했습니다. 잠시 후 다시 시도해주세요.'
+        : '처리 결과를 확인하지 못했습니다. 다시 시도해주세요.')
       return NextResponse.json(
         { error: detail.message, error_detail: detail },
         {

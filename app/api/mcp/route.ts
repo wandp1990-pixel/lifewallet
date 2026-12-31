@@ -60,7 +60,9 @@ async function handleRpc(req: NextRequest, scopes?: string[]) {
     const result = await callWorkTool(params.name, params.arguments ?? {})
     return respond({ content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result })
   } catch (error) {
-    const result = { error: errorResult(error) }
+    const result = { error: errorResult(error, isWriteTool(params.name)
+      ? '저장을 확인할 수 없습니다. 성공으로 간주하지 말고 같은 request_id로 재시도하세요.'
+      : '조회하지 못했습니다. 잠시 후 다시 시도하세요.') }
     return respond({ isError: true, content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result })
   }
 }
