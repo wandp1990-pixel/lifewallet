@@ -38,27 +38,21 @@ async function main() {
       { email: 'fixture@example.com', emailVerified: true, name: 'Fixture' },
       { method: 'oauth' },
     )
-    const session = randomBytes(32).toString('hex')
-    const now = new Date().toISOString()
-    await db.execute({
-      sql: 'INSERT INTO work_auth_session (id,token,userId,expiresAt,createdAt,updatedAt) VALUES (?,?,?,?,?,?)',
-      args: [
-        'http-session',
-        session,
-        owner.id,
-        new Date(Date.now() + 3600000).toISOString(),
-        now,
-        now,
-      ],
-    })
     const cookieName = ctx.authCookies.sessionToken.name
+    const secrets = ['fixture@example.com', process.env.WORK_MCP_TOKEN!, ctx.secret]
     // Production HTTPS cookie name; the requests explicitly provide this cookie.
-    const cookie =
-      cookieName +
-      '=' +
-      session +
-      '.' +
-      createHmac('sha256', ctx.secret).update(session).digest('base64')
+    const signIn = async (id: string, lifetime: number) => {
+      const session = randomBytes(32).toString('hex')
+      secrets.push(session)
+      const now = new Date().toISOString()
+      await db.execute({
+        sql: 'INSERT INTO work_auth_session (id,token,userId,expiresAt,createdAt,updatedAt) VALUES (?,?,?,?,?,?)',
+        args: [id, session, owner.id, new Date(Date.now() + lifetime).toISOString(), now, now],
+      })
+      return cookieName + '=' + session + '.' + createHmac('sha256', ctx.secret).update(session).digest('base64')
+    }
+    const cookie = await signIn('http-session', 3600000)
+    const expired = await signIn('http-expired', -1000)
     server = spawn(process.execPath, ['.next/standalone/server.js'], {
       env: { ...process.env, NODE_ENV: 'production', HOSTNAME: '127.0.0.1', PORT: String(port) },
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -93,8 +87,10 @@ async function main() {
       (await fetch(origin + '/api/assets', { headers: { cookie: cookieName + '=forged' } })).status,
       401,
     )
+    assert.equal((await fetch(origin + '/api/assets', { headers: { cookie: expired } })).status, 401)
     const page = await fetch(origin + '/', { headers: { cookie } })
     assert.equal(page.status, 200)
+    assert.equal(page.headers.get('cache-control'), 'no-store', 'Back after logout must ask for the page again')
     assert.ok((await page.text()).includes('LifeWallet'))
     const assets = await fetch(origin + '/api/assets', { headers: { cookie } })
     assert.equal(assets.status, 200)
@@ -213,8 +209,31 @@ async function main() {
         .balance,
       0,
     )
+    const check = () => fetch(origin + '/api/session', { headers: { cookie } })
+    const logout = (from: string) =>
+      fetch(origin + '/api/session', { method: 'DELETE', headers: { cookie, origin: from } })
+    assert.equal((await logout('https://attacker.invalid')).status, 403)
+    const open = await check()
+    assert.equal(open.status, 204)
+    assert.ok(Number(open.headers.get('ledger-session-expires-in')) > 3000)
+    const ended = await logout(origin)
+    assert.equal(ended.status, 200)
+    assert.ok(ended.headers.getSetCookie().some((value) => value.startsWith(cookieName + '=;') && value.includes('Max-Age=0')))
+    assert.equal((await check()).status, 401)
+    assert.equal((await fetch(origin + '/api/assets', { headers: { cookie } })).status, 401, 'A copied cookie ends with the logout')
+    // Failures of the login database reach neither the answer nor the server log.
+    await db.execute('ALTER TABLE work_auth_session RENAME TO moved_session')
+    for (const [path, status] of [['/api/assets', 503], ['/api/session', 503], ['/api/auth/get-session', 500]] as const) {
+      const failed = await fetch(origin + path, { headers: { cookie } })
+      assert.equal(failed.status, status, path)
+      assert.equal(failed.headers.get('cache-control'), 'no-store')
+      assert.doesNotMatch(await failed.text(), /sql|moved_|work_auth/i)
+    }
+    assert.match(output, /\[auth\] Session check failed/)
+    assert.doesNotMatch(output, /select |work_auth|libsql.*:/i)
+    for (const secret of secrets) assert.ok(!output.includes(secret), 'The server log keeps secrets out')
     console.log(
-      'HTTP PASS: production build login/redirect, forged-cookie denial, owner session, MCP→DB→app read, app update→MCP totals, delete→zero balance, retry and cross-origin protection; temporary DB only.',
+      'HTTP PASS: production build login/redirect, forged- and expired-cookie denial, owner session, uncached pages, logout, private failure answers and logs, MCP→DB→app read, app update→MCP totals, delete→zero balance, retry and cross-origin protection; temporary DB only.',
     )
   } catch (error) {
     console.error(output)

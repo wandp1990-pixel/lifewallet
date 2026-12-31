@@ -9,6 +9,7 @@ import { Check, ClipboardCopy, Loader2, Pencil, RefreshCw, Sparkles, Trash2 } fr
 import { fetcher } from '@/lib/fetcher'
 import { ledgerSession } from '@/lib/ledger-session'
 import type { MonthlyReport } from '@/lib/report'
+import { shareableReport } from '@/lib/report-share'
 import type { AiReport } from '@/lib/types'
 
 // AI 재무 분석 섹션 — financial-advisor 스킬 결과를 붙여넣어 월별 저장.
@@ -48,7 +49,7 @@ function CopyReportButton({ report }: { report: MonthlyReport }) {
   const [copied, setCopied] = useState(false)
   async function copy() {
     try {
-      await navigator.clipboard.writeText(JSON.stringify(report, null, 2))
+      await navigator.clipboard.writeText(JSON.stringify(shareableReport(report), null, 2))
       setCopied(true)
       setTimeout(() => setCopied(false), 2000)
     } catch {
@@ -281,7 +282,7 @@ function MonthlyAnalysis({ report, year, month, monthStartDay }: Props) {
           <div className="space-y-3">
             <p className="text-[14px] text-[var(--color-text-body)]">이 달의 AI 재무 분석이 아직 없습니다.</p>
             <p className="text-[13px] leading-relaxed text-[var(--color-text-sub)]">
-              <strong className="text-[var(--color-text-body)]">AI로 생성</strong>을 누르면 앱이 직접 보고서를 분석·저장합니다. 또는 보고서 데이터를 복사해 외부 AI에 붙여넣고 결과를 직접 저장할 수도 있습니다.
+              <strong className="text-[var(--color-text-body)]">AI로 생성</strong>을 누르면 앱이 직접 보고서를 분석·저장합니다. 또는 보고서 데이터를 복사해 외부 AI에 붙여넣고 결과를 직접 저장할 수도 있습니다. 두 경우 모두 금액과 분류·대출·목표·계좌 이름이 외부 AI에 전달되며, 거래 내용과 위시리스트 이름은 제외됩니다.
             </p>
             <div className="flex flex-wrap gap-2">
               <button
